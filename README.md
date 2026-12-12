@@ -63,7 +63,9 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [ ] Establish secure production MongoDB configuration and extend persistence coverage as new use cases require it (including update/delete if added).
 - [ ] Validate repository CRUD through the deployed Native Image and on the physical ARM64 target.
 - [ ] Maintain and periodically review the enforced PR quality/security baselines, thresholds, scanner versions, and exception policies as the starter grows; add focused regression tests when a gate changes.
-- [ ] Centralize template identity and introduce repeatable fork configuration (`--check` / `--apply`).
+- [x] Define and validate a public [template identity manifest](template/identity.json).
+- [x] Check project consistency and preview fork identity changes with `--check`.
+- [x] Apply repeatable fork configuration with `--apply`.
 - [ ] Complete refresh-token rotation, revocation/logout, session controls, abuse monitoring and additional negative security tests.
 - [ ] Validate secret distribution, clock synchronization and trusted-proxy client IP handling in the intended deployment topology. The limiter supports scheduled HMAC rotation per window.
 - [ ] Extend the existing self-hosted Woodpecker PR pipelines with target-platform OCI image publication, release automation, and deploy smoke tests.
@@ -158,7 +160,32 @@ container image and artifact naming
 CI secrets and deployment environment
 ```
 
-A centralized, versioned **non-secret identity contract**, together with an idempotent check/apply tool, is planned. It has **not** been implemented yet. Never commit passwords, signing keys, or production tokens.
+The [identity manifest](template/identity.json) records the starter's public defaults.
+Run these commands from the repository root with Java 21 and the existing Gradle Wrapper.
+
+```sh
+./gradlew -p tools/template-identity validateIdentity
+./gradlew -p tools/template-identity run --args="--check"
+./gradlew -p tools/template-identity clean spotlessKotlinCheck check
+```
+
+On Windows, use `.\gradlew.bat` in place of `./gradlew`. The [Kotlin tool](tools/template-identity/README.md)
+has a separate build. Its `check` task includes manifest validation, repository
+comparison and the tool's own tests. Use a second manifest for a read-only
+[fork preview](tools/template-identity/README.md#preview-a-fork). The preview
+returns a nonzero status when changes are needed. In a disposable fork, follow
+the [application and recovery instructions](tools/template-identity/README.md#apply-a-fork)
+to apply the target and verify the result.
+Keep credentials, keys and deployment settings outside the manifest.
+Before enabling workflows, [configure CI for the fork](tools/template-identity/README.md#configure-ci-for-the-fork)
+so the quality summary reads the fork's own commit statuses.
+
+After applying a fork, check the Gradle project name, group and version against
+the manifest. The application JAR under `build/quarkus-app/app/` follows the
+project name and version. The launcher remains `build/quarkus-app/quarkus-run.jar`.
+`GET /status` returns the configured `quarkus.application.name` in `name` and
+`UP` in `status`. Request JSON from `GET /q/openapi` to verify `info.title`
+and `info.version`. The API version is independent of the artifact version.
 
 ---
 
