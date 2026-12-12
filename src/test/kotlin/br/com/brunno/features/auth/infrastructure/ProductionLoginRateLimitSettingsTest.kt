@@ -1,16 +1,23 @@
 package br.com.brunno.features.auth.infrastructure
 
+import br.com.brunno.features.auth.application.LoginRateLimitPolicy
+import br.com.brunno.features.auth.application.LoginRateLimitQuota
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import java.util.Base64
 
 class ProductionLoginRateLimitSettingsTest {
     private val secret = ByteArray(32) { (it + 3).toByte() }
     private val encoded = Base64.getEncoder().encodeToString(secret)
+
+    private val next = ByteArray(64) { (it + 1).toByte() }
+    private val nextEncoded = Base64.getEncoder().encodeToString(next)
+    private val switchAt = "2030-03-15T12:01:00Z"
+    private val boundary = Instant.parse(switchAt).epochSecond
 
     private fun parse(
         key: String? = encoded,
@@ -20,10 +27,10 @@ class ProductionLoginRateLimitSettingsTest {
         originWindow: Long = 60,
     ) = ProductionLoginRateLimitSettings.parse(
         key,
-        identityMax,
-        identityWindow,
-        originMax,
-        originWindow,
+        LoginRateLimitPolicy(
+            LoginRateLimitQuota(identityMax, identityWindow),
+            LoginRateLimitQuota(originMax, originWindow),
+        ),
     )
 
     @Test
@@ -33,7 +40,7 @@ class ProductionLoginRateLimitSettingsTest {
         assertEquals(300L, settings.policy.perIdentity.windowSeconds)
         assertEquals(30, settings.policy.perOrigin.maxAttempts)
         assertEquals(60L, settings.policy.perOrigin.windowSeconds)
-        assertTrue(settings.secretCopy().contentEquals(secret))
+        assertTrue(settings.hasherFor(boundary).equivalentTo(LoginRateLimitKeyHasher(secret)))
     }
 
     @Test
@@ -94,13 +101,42 @@ class ProductionLoginRateLimitSettingsTest {
     }
 
     @Test
-    fun `key bytes cannot be changed by callers and do not appear in strings`() {
-        val settings = parse()
-        val first = settings.secretCopy()
-        first.fill(0)
-        assertTrue(settings.secretCopy().contentEquals(secret))
-        assertNotEquals(first.toList(), settings.secretCopy().toList())
+    fun `rotation selects one key per window including the exact switch boundary`() {
+        val settings = rotation(nextEncoded, switchAt)
+        val current = LoginRateLimitKeyHasher(secret)
+        val scheduled = LoginRateLimitKeyHasher(next)
+        assertTrue(settings.hasherFor(boundary - 1).equivalentTo(current))
+        assertTrue(settings.hasherFor(boundary).equivalentTo(scheduled))
+        assertTrue(settings.hasherFor(boundary + 1).equivalentTo(scheduled))
+        assertTrue(settings.hasherFor(boundary - 1).equivalentTo(current))
+        assertFalse(settings.hasherFor(boundary).equivalentTo(current))
         assertTrue(settings.toString().contains("[REDACTED]"))
         assertFalse(settings.toString().contains(encoded))
+        assertFalse(settings.toString().contains(nextEncoded))
     }
+
+    @Test
+    fun `rotation requires both settings and a distinct valid next key`() {
+        val padded = Base64.getEncoder().encodeToString(secret + byteArrayOf(0))
+        val short = Base64.getEncoder().encodeToString(ByteArray(31))
+        val oversized = Base64.getEncoder().encodeToString(ByteArray(129))
+        for (key in listOf(null, " ", "invalid!", encoded, padded, short, oversized)) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { rotation(key, switchAt) }
+            if (!key.isNullOrBlank()) assertFalse(failure.toString().contains(key))
+        }
+    }
+
+    @Test
+    fun `missing malformed or non UTC switch time fails without exposing configuration`() {
+        for (time in listOf(null, "", "invalid!", "2030-03-15T12:01:00+01:00", "2030-03-15T12:01:00.9Z")) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { rotation(nextEncoded, time) }
+            assertFalse(failure.toString().contains(nextEncoded))
+            if (!time.isNullOrBlank()) assertFalse(failure.toString().contains(time))
+        }
+    }
+
+    private fun rotation(
+        nextKey: String?,
+        time: String?,
+    ) = ProductionLoginRateLimitSettings.parse(encoded, parse().policy, nextKey, time)
 }

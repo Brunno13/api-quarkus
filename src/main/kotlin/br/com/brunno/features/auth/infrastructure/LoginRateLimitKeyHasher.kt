@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.infrastructure
 
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.HexFormat
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -18,6 +19,10 @@ internal class LoginRateLimitKeyHasher(
             require(it.size >= 32) { "Rate-limit HMAC key must contain at least 32 bytes" }
         }
 
+    // Compare effective MAC keys, including equivalent zero-padded encodings.
+    fun equivalentTo(other: LoginRateLimitKeyHasher): Boolean =
+        MessageDigest.isEqual(digest("rotation-check"), other.digest("rotation-check"))
+
     fun keyFor(
         dimension: String,
         identifier: String,
@@ -28,13 +33,13 @@ internal class LoginRateLimitKeyHasher(
         }
         require(identifier.isNotBlank()) { "Rate-limit identifier must not be blank" }
 
+        val digest = digest("v1\u0000$dimension\u0000$identifier")
+        return "v1:$dimension:$bucket:${HexFormat.of().formatHex(digest)}"
+    }
+
+    private fun digest(value: String): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        val digest =
-            mac.doFinal(
-                ("v1\u0000$dimension\u0000$identifier")
-                    .toByteArray(StandardCharsets.UTF_8),
-            )
-        return "v1:$dimension:$bucket:${HexFormat.of().formatHex(digest)}"
+        return mac.doFinal(value.toByteArray(StandardCharsets.UTF_8))
     }
 }
