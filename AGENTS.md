@@ -63,7 +63,13 @@ O Kaneo sincroniza essas labels. A conferência dispensa acesso direto ao quadro
 |---|---|---|
 | Publicação da branch | In Progress | `status:in-progress` |
 | Abertura do PR | In Review | `status:in-review` |
-| Merge do PR | Done | `status:done` |
+| Novo push na branch com PR aberto | In Progress | `status:in-progress` |
+| Aprovação do PR | Done | `status:done` |
+
+Considere o evento mais recente. Após novos commits, o Kaneo retorna o cartão
+e a label para In Progress mesmo com o PR aberto. Esse retorno é esperado.
+Após o merge, confirme `status:done` na issue e verifique o merge no Gitea
+separadamente. A label, por si só, não comprova que o código entrou na `main`.
 
 Se a label ainda não mudou, aguarde brevemente e consulte novamente. Registre a
 label observada. Se estiver ausente, divergente ou houver fases conflitantes,
@@ -87,6 +93,12 @@ confirma a fase no Kaneo.
 - Nunca exponha senhas, tokens, chaves ou URIs com credenciais em logs, exemplos,
   diffs ou relatórios. Ao alterar configuração, confira `application.properties`,
   os produtores CDI, `.env.example` e o README em conjunto.
+- Ao substituir um componente de segurança do framework, documente quais
+  políticas o adaptador preserva, quais exclui intencionalmente e quais são
+  incompatíveis. Se uma exigência de segurança configurada não puder ser
+  atendida, rejeite a configuração ou a operação. Teste cada restrição
+  adicional com casos de aceitação e rejeição, inclusive na rotação de chaves
+  quando aplicável.
 - Registre mudanças de índices em migrações versionadas em `db/migrations`.
   Teste a reaplicação e os cenários de erro em bancos descartáveis.
 
@@ -113,6 +125,23 @@ exemplos, confira nomes, valores, comandos e o diff contra as fontes do projeto.
 - Ao mudar um controle de qualidade, demonstre aprovação, rejeição de uma
   regressão controlada e nova aprovação. Retire a regressão antes do merge.
 
+### Regressões e contratos de segurança
+
+- Ao corrigir um defeito, reproduza a falha na revisão original e confirme a
+  correção com o mesmo teste e as mesmas asserções. Use uma cópia isolada para
+  preservar o trabalho local. Se a reprodução for inviável, registre o limite.
+- Quando a documentação divergir do comportamento, confira a implementação da
+  versão resolvida pelo Gradle. Demonstre o efeito da propriedade no artefato
+  em execução com o perfil relevante, comparando os resultados com e sem ela.
+- Nos testes HTTP, verifique status, corpo e cabeçalhos de segurança em sucesso
+  e erro. No login, confira `Cache-Control: no-store`, `Pragma: no-cache` e
+  `Retry-After` no 429. Verifique se erros e logs omitem dados internos.
+  Teste o mapper diretamente e separe esse resultado do ensaio HTTP, pois o
+  framework pode rejeitar a requisição antes de chamar o recurso.
+- Reutilize ambientes isolados e procedimentos já homologados. Antes da
+  limpeza, preserve evidências sem segredos. Distinga falhas do produto,
+  do script e do ambiente. Identifique os cenários que ficaram sem execução.
+
 ## Git e homologação
 
 - Preserve o histórico e a proteção da `main`. Referencie a chave do Kaneo
@@ -123,7 +152,13 @@ exemplos, confira nomes, valores, comandos e o diff contra as fontes do projeto.
 - Separe commits por intenção. A publicação inicial da branch não autoriza
   commits, pushes de alterações, abertura de PR, merge, deploy ou operações
   destrutivas. Para essas ações, siga a autorização do responsável.
-- Verifique no Woodpecker os resultados da PR para o SHA da entrega. Depois do
+- Antes do merge, inclua uma revisão independente do diff e dos contratos de
+  segurança, mesmo com todos os checks aprovados. Ao preparar ou atualizar o
+  PR, relacione os achados às correções e aos testes correspondentes.
+  Mantenha a decisão de aprovação com o responsável.
+- Vincule cada evidência ao SHA testado. Após novo push, confira o HEAD e a
+  base do PR no Gitea e os checks obrigatórios do novo SHA no Woodpecker.
+  Identifique os resultados reaproveitados de revisões anteriores. Depois do
   merge, confira separadamente o SHA da `main`, a sincronização e a CI de push.
 - Ao entregar, resuma as alterações, as verificações executadas, as limitações
   e o próximo passo. Deixe a homologação com o responsável. Ao registrar um
