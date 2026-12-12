@@ -8,6 +8,8 @@ data class LoginResponse(
     val expiresIn: Long,
     val user: UserResponse,
 ) {
+    override fun toString(): String = "LoginResponse(accessToken=[REDACTED], user=[REDACTED])"
+
     companion object {
         fun from(result: LoginResult): LoginResponse =
             LoginResponse(
@@ -33,4 +35,6 @@ data class UserResponse(
     val name: String,
     val email: String,
     val roles: Set<String>,
-)
+) {
+    override fun toString(): String = "UserResponse([REDACTED])"
+}

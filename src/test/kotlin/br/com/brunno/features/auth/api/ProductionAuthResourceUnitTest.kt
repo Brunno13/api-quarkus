@@ -16,15 +16,25 @@ import br.com.brunno.features.auth.domain.UserCredentialRepository
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserRepository
 import br.com.brunno.features.users.domain.UserRole
+import br.com.brunno.shared.error.ApiErrorResponse
+import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.vertx.core.http.HttpServerRequest
 import io.vertx.core.net.SocketAddress
+import jakarta.validation.ConstraintViolationException
+import jakarta.ws.rs.BadRequestException
+import jakarta.ws.rs.WebApplicationException
+import jakarta.ws.rs.core.Response
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.lang.reflect.Proxy
 import java.util.UUID
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 
 /** Transport mapping tests; CDI and HTTP are validated in a separate prod-profile checkpoint. */
 class ProductionAuthResourceUnitTest {
@@ -87,6 +97,7 @@ class ProductionAuthResourceUnitTest {
                 .login(LoginRequest("admin@example.com", "valid-password"), httpRequest())
         assertFalse(response.toString().contains(response.accessToken))
         assertFalse(response.toString().contains(response.user.email))
+        assertFalse(response.user.toString().contains(response.user.email))
         assertTrue(response.toString().contains("[REDACTED]"))
     }
 
@@ -150,6 +161,85 @@ class ProductionAuthResourceUnitTest {
         }
         assertTrue(limiter.calls.isEmpty())
         assertEquals(0, issuer.calls)
+    }
+
+    @Test
+    fun `missing body and parser or validation errors use the same safe 400 without admission`() {
+        val limiter = RecordingLimiter()
+        val issuer = RecordingIssuer()
+        val endpoint = resource(issuer, limiter)
+        val missing = assertThrows(BadRequestException::class.java) { endpoint.login(null, httpRequest()) }
+        val malformed = WebApplicationException(user.email, Response.Status.BAD_REQUEST)
+        val mismatch = MismatchedInputException.from(null, LoginRequest::class.java, user.email)
+        val invalid = ConstraintViolationException(user.email, emptySet())
+        for (failure in listOf(missing, malformed, invalid, mismatch)) {
+            assertError(endpoint.loginError(failure), ApiErrorResponse("Bad Request", 400, "Invalid login request"))
+        }
+        assertTrue(limiter.calls.isEmpty())
+        assertEquals(0, issuer.calls)
+    }
+
+    @Test
+    fun `login errors preserve generic credential and rate limit contracts`() {
+        val endpoint = resource(RecordingIssuer())
+        val credentials = endpoint.loginError(InvalidCredentialsException())
+        assertError(credentials, ApiErrorResponse("Unauthorized", 401, "Invalid credentials"))
+        val blocked = endpoint.loginError(LoginRateLimitExceededException(37))
+        assertError(blocked, ApiErrorResponse("Too Many Requests", 429, "Too many login attempts"), "37")
+    }
+
+    @Test
+    fun `operational failures produce one fixed event without parameters or exception details`() {
+        val endpoint = resource(RecordingIssuer())
+        val logger = Logger.getLogger(ProductionAuthResource::class.java.name)
+        val events = mutableListOf<LogRecord>()
+        val handler =
+            object : Handler() {
+                override fun publish(record: LogRecord) {
+                    events.add(record)
+                }
+
+                override fun flush() = Unit
+
+                override fun close() = Unit
+            }
+        logger.addHandler(handler)
+        try {
+            val cause = IllegalArgumentException("v1:identity:1:${UUID.randomUUID()}")
+            val failure = IllegalStateException("${user.email} ${UUID.randomUUID()}", cause)
+            val response = endpoint.loginError(failure)
+            assertError(response, ApiErrorResponse("Internal Server Error", 500, "Login processing failed"))
+        } finally {
+            logger.removeHandler(handler)
+        }
+        val event = events.single()
+        assertEquals("Login processing failed", event.message)
+        assertTrue(event.parameters.isNullOrEmpty())
+        assertNull(event.thrown)
+    }
+
+    @Test
+    fun `underlying HTTP errors cannot forward a private body or internal headers`() {
+        val internal =
+            Response
+                .serverError()
+                .entity(user.email)
+                .header("X-Internal", UUID.randomUUID().toString())
+                .build()
+        val response = resource(RecordingIssuer()).loginError(WebApplicationException(internal))
+        assertError(response, ApiErrorResponse("Internal Server Error", 500, "Login processing failed"))
+        assertNull(response.getHeaderString("X-Internal"))
+    }
+
+    private fun assertError(
+        response: Response,
+        expected: ApiErrorResponse,
+        retryAfter: String? = null,
+    ) {
+        assertEquals(expected.status, response.status)
+        assertEquals("application/json", response.mediaType.toString())
+        assertEquals(expected, response.entity)
+        assertEquals(retryAfter, response.getHeaderString("Retry-After"))
     }
 
     private fun httpRequest(peerIp: String? = "192.0.2.17"): HttpServerRequest {
