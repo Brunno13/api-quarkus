@@ -122,7 +122,23 @@ class ProductionAuthResource(
 
     // The Quarkus JSON reader also wraps malformed input in a plain WebApplicationException.
     private fun httpError(failure: WebApplicationException): Response =
-        if (failure.response.status == Response.Status.BAD_REQUEST.statusCode) invalidRequest() else failedLogin()
+        when (failure.response.status) {
+            Response.Status.BAD_REQUEST.statusCode -> {
+                invalidRequest()
+            }
+
+            Response.Status.NOT_ACCEPTABLE.statusCode -> {
+                errorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
+            }
+
+            Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
+                errorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
+            }
+
+            else -> {
+                failedLogin()
+            }
+        }
 
     private fun invalidRequest(): Response = errorResponse(Response.Status.BAD_REQUEST, "Invalid login request")
 

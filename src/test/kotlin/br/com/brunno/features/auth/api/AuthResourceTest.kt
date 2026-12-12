@@ -23,6 +23,8 @@ class AuthResourceTest {
             .post("/auth/login")
             .then()
             .statusCode(200)
+            .header("Cache-Control", equalTo("no-store"))
+            .header("Pragma", equalTo("no-cache"))
             .body(
                 "accessToken",
                 equalTo("mock-access-token"),
@@ -52,6 +54,8 @@ class AuthResourceTest {
             .post("/auth/login")
             .then()
             .statusCode(401)
+            .header("Cache-Control", equalTo("no-store"))
+            .header("Pragma", equalTo("no-cache"))
             .body(
                 "title",
                 equalTo("Unauthorized"),

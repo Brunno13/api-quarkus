@@ -271,6 +271,8 @@ For JSON requests to `POST /auth/login`, application errors contain exactly `tit
 | 429 | Too Many Requests | Too many login attempts | Origin or identity quota exceeded. Wait for the positive number of seconds in `Retry-After`. |
 | 500 | Internal Server Error | Login processing failed | Login cannot complete, including failures in admission, credential storage or signing |
 
+Login POST responses include `Cache-Control: no-store` and `Pragma: no-cache` to protect bearer tokens from HTTP caching. Content negotiation errors (`406` and `415`) handled by the production login exception mapper retain their HTTP status with a generic body; framework-level rejections before the mapper may use a different response format.
+
 All three credential failures share the same response. The limiter runs before credential checks, so a blocked attempt returns 429 even for a correct password. Only a successful login returns a token. Routing, content negotiation and CORS checks can reject requests before the login handler runs. The development and test mock keeps its separate validation behavior.
 
 The production login handler logs a fixed `Login processing failed` event for unexpected failures. It omits exception messages, stack traces, account data and counter identifiers. Keep request bodies, authorization headers, credentials, hashes, JWTs and key material out of proxy logs, tracing and database diagnostics as well. Review TLS, trusted proxies and secret handling before public deployment.

@@ -6,6 +6,8 @@ Only [`POST /auth/login`](../README.md#production-login-and-jwt-key-configuratio
 issues an access token. The development and test mock returns a nonfunctional
 example. The production response contains `accessToken`, `tokenType` (`Bearer`),
 `expiresIn` and `user`. It supplies neither a refresh token nor a session cookie.
+Login POST responses include `Cache-Control: no-store` and `Pragma: no-cache`.
+Clients and reverse proxies must not persist the token response in HTTP caches.
 
 Send the access token in the `Authorization` header using the Bearer scheme over
 HTTPS. Keep it out of URLs, logs, analytics and ordinary application storage.

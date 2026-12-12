@@ -231,6 +231,27 @@ class ProductionAuthResourceUnitTest {
         assertNull(response.getHeaderString("X-Internal"))
     }
 
+    @Test
+    fun `media negotiation errors preserve status without leaking the original response`() {
+        val endpoint = resource(RecordingIssuer())
+        val cases =
+            mapOf(
+                Response.Status.NOT_ACCEPTABLE to "Requested response media type is not supported",
+                Response.Status.UNSUPPORTED_MEDIA_TYPE to "Request media type is not supported",
+            )
+        for ((status, detail) in cases) {
+            val original =
+                Response
+                    .status(status)
+                    .entity(user.email)
+                    .header("X-Internal", user.email)
+                    .build()
+            val response = endpoint.loginError(WebApplicationException(original))
+            assertError(response, ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
+            assertNull(response.getHeaderString("X-Internal"))
+        }
+    }
+
     private fun assertError(
         response: Response,
         expected: ApiErrorResponse,
