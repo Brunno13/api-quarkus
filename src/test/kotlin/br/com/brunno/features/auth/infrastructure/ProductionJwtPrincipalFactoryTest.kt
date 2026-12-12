@@ -136,6 +136,52 @@ class ProductionJwtPrincipalFactoryTest {
     }
 
     @Test
+    fun `configured kid restricts rotation keys without changing the other request contexts`() {
+        val active = issuer(first, second)
+        val verifier = ProductionJwtPrincipalFactory(active)
+        val oldToken = active.issue(user).accessToken
+        val newToken = issuer(second, first).issue(user).accessToken
+        val pinned = JWTAuthContextInfo().apply { tokenKeyId = active.verificationKeys.activeId }
+
+        assertEquals(user.id.toString(), verifier.parse(oldToken, pinned).subject)
+        assertThrows(ParseException::class.java) { verifier.parse(newToken, pinned) }
+        assertEquals(user.id.toString(), verifier.parse(newToken, context).subject)
+    }
+
+    @Test
+    fun `certificate thumbprint requirement cannot silently fall back to a bare public key`() {
+        val active = issuer(first)
+        val verifier = ProductionJwtPrincipalFactory(active)
+        val token = active.issue(user).accessToken
+        val certificateContext = JWTAuthContextInfo().apply { isVerifyCertificateThumbprint = true }
+
+        assertThrows(ParseException::class.java) { verifier.parse(token, certificateContext) }
+        assertEquals(user.id.toString(), verifier.parse(token, context).subject)
+    }
+
+    @Test
+    fun `direct verification key does not bypass mandatory key ID selection`() {
+        val verifier = ProductionJwtPrincipalFactory(issuer(first))
+        val directKeyContext = JWTAuthContextInfo().apply { publicVerificationKey = first.public }
+
+        assertThrows(ParseException::class.java) { verifier.parse(signedToken(null), directKeyContext) }
+        assertThrows(ParseException::class.java) { verifier.parse(signedToken("unknown"), directKeyContext) }
+    }
+
+    @Test
+    fun `configured required claims and lifetime limits remain enforced`() {
+        val active = issuer(first)
+        val verifier = ProductionJwtPrincipalFactory(active)
+        val token = active.issue(user).accessToken
+        val requiredClaimContext = JWTAuthContextInfo().apply { requiredClaims = setOf("custom-required") }
+        val lifetimeContext = JWTAuthContextInfo().apply { maxTimeToLiveSecs = 1L }
+
+        assertThrows(ParseException::class.java) { verifier.parse(token, requiredClaimContext) }
+        assertThrows(ParseException::class.java) { verifier.parse(token, lifetimeContext) }
+        assertEquals(user.id.toString(), verifier.parse(token, context).subject)
+    }
+
+    @Test
     fun `transition keys cannot extend token expiration`() {
         val expired = issuer(first, clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)).issue(user)
         val verifier = ProductionJwtPrincipalFactory(issuer(second, first))

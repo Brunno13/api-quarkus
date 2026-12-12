@@ -41,12 +41,15 @@ class ProductionJwtPrincipalFactory
             token: String,
             authContextInfo: JWTAuthContextInfo,
         ): JWTCallerPrincipal {
-            // A direct key in the context would bypass the resolver. Only accept signed RS256 tokens.
+            // Keep a signed-only context: a direct key or decryption key would change the parser path.
             val verification =
                 JWTAuthContextInfo().apply {
                     issuedBy = policy.issuer
                     expectedAudience = setOf(policy.audience)
                     signatureAlgorithm = setOf(SignatureAlgorithm.RS256)
+                    isRelaxVerificationKeyValidation = false
+                    tokenKeyId = authContextInfo.tokenKeyId
+                    isVerifyCertificateThumbprint = authContextInfo.isVerifyCertificateThumbprint
                     // SmallRye JWT 4.6.4 leaves the context default in place for an explicit zero.
                     clockSkew = configuredSkew.orElse(authContextInfo.clockSkew)
                     requiredClaims = authContextInfo.requiredClaims
@@ -58,14 +61,20 @@ class ProductionJwtPrincipalFactory
         }
 
         private class RotatingKeyParser(
-            keys: RsaVerificationKeys,
+            private val keys: RsaVerificationKeys,
         ) : DefaultJWTTokenParser() {
-            private val resolver =
+            override fun getVerificationKeyResolver(context: JWTAuthContextInfo): VerificationKeyResolver =
                 VerificationKeyResolver { signature, _ ->
+                    // The local SPKI PEM keys do not carry an X.509 certificate to validate.
+                    if (context.isVerifyCertificateThumbprint) {
+                        throw UnresolvableKeyException("Certificate thumbprint verification requires certificate keys")
+                    }
                     val id = signature.headers.getObjectHeaderValue("kid") as? String
-                    id?.let(keys::get) ?: throw UnresolvableKeyException("Missing or unknown JWT key ID")
+                    val requiredId = context.tokenKeyId
+                    id
+                        ?.takeIf { requiredId == null || it == requiredId }
+                        ?.let(keys::get)
+                        ?: throw UnresolvableKeyException("Missing or disallowed JWT key ID")
                 }
-
-            override fun getVerificationKeyResolver(context: JWTAuthContextInfo): VerificationKeyResolver = resolver
         }
     }

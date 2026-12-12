@@ -231,6 +231,8 @@ Read the [token lifecycle contract](docs/token-lifecycle.md) for client behavior
 
 Each RS256 token carries a `kid` header equal to the unpadded Base64URL encoding of SHA-256 over the public key's DER SubjectPublicKeyInfo. Only the matching locally configured key is tried. SmallRye checks the signature, issuer, audience and expiration. A missing or unknown key ID, invalid signature, missing or wrong audience, wrong issuer or expired token returns **401**. An authenticated user without the required role receives **403**.
 
+The production verifier accepts only signed RS256 JWTs and the locally configured RSA public keys; it explicitly enables strict verification-key validation. It preserves configured required claims and token-age/lifetime limits. If `smallrye.jwt.token.kid` is explicitly set, it further restricts the accepted key ID; leave it unset for two-key rotation. Certificate thumbprint verification (`smallrye.jwt.verify.certificateThumbprint=true`, the exact property name recognized by SmallRye JWT 4.6.4) is incompatible with these bare public PEM keys and rejects token verification rather than falling back. Generic SmallRye remote key resolution, alternate signing algorithms, JWE decryption, legacy expiration grace and custom subject/group mappings are not supported by this production verifier. Use the documented configuration above.
+
 For subsequent planned rotations, keep issuer and audience stable and restart replicas in stages. Complete each row across the fleet before starting the next.
 
 | Stage | Active pair | Secondary public key | Verification check |
