@@ -73,6 +73,31 @@ class ProvisionUserCredentialUseCaseTest {
     }
 
     @Test
+    fun `accepts exactly 15 Unicode code points and preserves the original input`() {
+        val credentials = FakeCredentialRepository()
+        val hasher = FakePasswordHasher()
+        val password = " " + "é".repeat(13) + "🔑"
+
+        useCase(user(), credentials, hasher).execute(userId, password)
+
+        assertEquals(listOf(password), hasher.inputs)
+        assertEquals(1, credentials.createAttempts)
+    }
+
+    @Test
+    fun `rejects malformed Unicode without hashing or creating credentials`() {
+        val credentials = FakeCredentialRepository()
+        val hasher = FakePasswordHasher()
+
+        assertThrows(InvalidInitialPasswordException::class.java) {
+            useCase(user(), credentials, hasher).execute(userId, "a".repeat(14) + '\uD800')
+        }
+
+        assertEquals(0, hasher.inputs.size)
+        assertEquals(0, credentials.createAttempts)
+    }
+
+    @Test
     fun `does not write when password validation fails`() {
         val credentials = FakeCredentialRepository()
         val hasher =
@@ -83,7 +108,7 @@ class ProvisionUserCredentialUseCaseTest {
 
         val error =
             assertThrows(InvalidInitialPasswordException::class.java) {
-                useCase.execute(userId, " ")
+                useCase.execute(userId, "valid test password")
             }
 
         assertEquals("Initial password is invalid", error.message)

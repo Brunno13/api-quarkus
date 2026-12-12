@@ -1,6 +1,5 @@
 package br.com.brunno.features.auth.infrastructure
 
-import br.com.brunno.features.auth.application.TokenIssuer
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -21,10 +20,10 @@ class ExternalRsaJwtIssuerFactory(
     fun create(
         privateKeyPath: Path,
         verificationPublicKeyPath: Path,
-        issuer: String,
-        ttlSeconds: Long = 900,
+        policy: JwtTokenPolicy,
+        secondaryPublicKeyPath: Path? = null,
         clock: Clock = Clock.systemUTC(),
-    ): TokenIssuer {
+    ): Rs256TokenIssuer {
         val privateKey = privateKeyLoader.load(privateKeyPath)
         val publicKey = loadPublicKey(verificationPublicKeyPath)
 
@@ -56,7 +55,8 @@ class ExternalRsaJwtIssuerFactory(
             }
 
         require(matches) { "JWT signing and verification keys do not match" }
-        return Rs256TokenIssuer(privateKey, issuer, ttlSeconds, clock)
+        val keys = RsaVerificationKeys(publicKey, secondaryPublicKeyPath?.let(::loadPublicKey))
+        return Rs256TokenIssuer(privateKey, policy, keys, clock)
     }
 
     private fun loadPublicKey(path: Path): RSAPublicKey {

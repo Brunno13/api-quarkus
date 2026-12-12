@@ -2,6 +2,7 @@ package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.auth.domain.UserCredential
 import br.com.brunno.features.auth.domain.UserCredentialRepository
+import br.com.brunno.features.auth.infrastructure.BcryptPasswordHasher
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserRepository
 import br.com.brunno.features.users.domain.UserRole
@@ -21,6 +22,17 @@ class AuthenticatePersistedUserUseCaseTest {
         )
 
     private fun credential() = UserCredential(user.id, "stored-bcrypt-hash")
+
+    @Test
+    fun `existing short password still authenticates without rewriting credentials`() {
+        val passwords = BcryptPasswordHasher()
+        val legacyPassword = "old test"
+        val stored = UserCredential(user.id, passwords.hash(legacyPassword))
+        val useCase = AuthenticatePersistedUserUseCase(FakeUsers(user), FakeCredentials(stored), passwords)
+
+        assertSame(user, useCase.execute(user.email, legacyPassword))
+        assertGenericFailure { useCase.execute(user.email, "$legacyPassword!") }
+    }
 
     @Test
     fun `authenticates existing user with normalized email and correct password`() {

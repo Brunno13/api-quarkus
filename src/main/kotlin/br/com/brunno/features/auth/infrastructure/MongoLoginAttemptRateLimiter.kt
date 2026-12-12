@@ -2,7 +2,6 @@ package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.application.LoginAttemptDecision
 import br.com.brunno.features.auth.application.LoginAttemptRateLimiter
-import br.com.brunno.features.auth.application.LoginRateLimitPolicy
 import br.com.brunno.features.auth.application.LoginRateLimitQuota
 import br.com.brunno.features.users.domain.UserEmail
 import com.mongodb.MongoException
@@ -34,18 +33,17 @@ import java.util.concurrent.TimeUnit
  * safety. Both successful and failed logins count: admission occurs before
  * BCrypt work and before JWT issuance.
  */
-class MongoLoginAttemptRateLimiter(
+class MongoLoginAttemptRateLimiter internal constructor(
     mongoClient: MongoClient,
     databaseName: String,
-    private val policy: LoginRateLimitPolicy,
-    secret: ByteArray,
+    private val settings: ProductionLoginRateLimitSettings,
     private val clock: Clock = Clock.systemUTC(),
 ) : LoginAttemptRateLimiter {
     companion object {
         const val COLLECTION_NAME: String = "login_rate_limit_windows"
     }
 
-    private val keys = LoginRateLimitKeyHasher(secret)
+    private val policy = settings.policy
     private val collection: MongoCollection<Document>
     private val indexLock = Any()
 
@@ -93,7 +91,8 @@ class MongoLoginAttemptRateLimiter(
         val bucket = Math.floorDiv(nowSeconds, quota.windowSeconds)
         val secondsRemaining = quota.windowSeconds - Math.floorMod(nowSeconds, quota.windowSeconds)
         val endSeconds = Math.multiplyExact(Math.addExact(bucket, 1L), quota.windowSeconds)
-        val id = keys.keyFor(dimension, identifier, bucket)
+        val windowStart = Math.multiplyExact(bucket, quota.windowSeconds)
+        val id = settings.hasherFor(windowStart).keyFor(dimension, identifier, bucket)
 
         val filter = Filters.eq("_id", id)
         val update =

@@ -1,6 +1,8 @@
 package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.application.LoginAttemptRateLimiter
+import br.com.brunno.features.auth.application.LoginRateLimitPolicy
+import br.com.brunno.features.auth.application.LoginRateLimitQuota
 import com.mongodb.client.MongoClient
 import io.quarkus.arc.profile.IfBuildProfile
 import jakarta.enterprise.context.ApplicationScoped
@@ -25,6 +27,8 @@ class ProductionLoginRateLimiterProducer {
         mongoClientProvider: Provider<MongoClient>,
         @ConfigProperty(name = "quarkus.mongodb.database") databaseName: String,
         @ConfigProperty(name = "app.auth.rate-limit.hmac-key-base64") encodedSecret: Optional<String>,
+        @ConfigProperty(name = "app.auth.rate-limit.next-hmac-key-base64") encodedNextSecret: Optional<String>,
+        @ConfigProperty(name = "app.auth.rate-limit.hmac-switch-at") switchAt: Optional<String>,
         @ConfigProperty(name = "app.auth.rate-limit.identity.max-attempts", defaultValue = "5")
         identityMaxAttempts: Int,
         @ConfigProperty(name = "app.auth.rate-limit.identity.window-seconds", defaultValue = "300")
@@ -37,21 +41,13 @@ class ProductionLoginRateLimiterProducer {
         val settings =
             ProductionLoginRateLimitSettings.parse(
                 encodedSecret.orElse(null),
-                identityMaxAttempts,
-                identityWindowSeconds,
-                originMaxAttempts,
-                originWindowSeconds,
+                LoginRateLimitPolicy(
+                    perIdentity = LoginRateLimitQuota(identityMaxAttempts, identityWindowSeconds),
+                    perOrigin = LoginRateLimitQuota(originMaxAttempts, originWindowSeconds),
+                ),
+                encodedNextSecret.orElse(null),
+                switchAt.orElse(null),
             )
-        val secret = settings.secretCopy()
-        try {
-            return MongoLoginAttemptRateLimiter(
-                mongoClientProvider.get(),
-                databaseName,
-                settings.policy,
-                secret,
-            )
-        } finally {
-            secret.fill(0)
-        }
+        return MongoLoginAttemptRateLimiter(mongoClientProvider.get(), databaseName, settings)
     }
 }

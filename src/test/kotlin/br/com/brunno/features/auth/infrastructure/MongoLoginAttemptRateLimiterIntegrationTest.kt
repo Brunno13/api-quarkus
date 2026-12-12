@@ -20,6 +20,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import java.util.Base64
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -34,6 +35,9 @@ import java.util.concurrent.TimeUnit
 @Tag("mongodb-integration")
 class MongoLoginAttemptRateLimiterIntegrationTest {
     private val secret = ByteArray(32) { (it + 1).toByte() }
+    private val next = ByteArray(32) { (it + 2).toByte() }
+    private val encoded = Base64.getEncoder().encodeToString(secret)
+    private val nextEncoded = Base64.getEncoder().encodeToString(next)
 
     // TTL must not delete documents while this integration suite is executing.
     private val now = Instant.now().plusSeconds(86_400).truncatedTo(ChronoUnit.MINUTES)
@@ -146,14 +150,60 @@ class MongoLoginAttemptRateLimiterIntegrationTest {
         }
 
     @Test
-    fun `concurrent requests permit at most the configured identity quota`() =
+    fun `rotation preserves open quotas across restarts and retires the old key per dimension`() =
         withIsolatedDatabase { client, db, name ->
-            val limiter = limiter(client, name, identityMax = 3, originMax = 25)
+            val start = now.truncatedTo(ChronoUnit.HOURS)
+            val policy = LoginRateLimitPolicy(LoginRateLimitQuota(1, 300), LoginRateLimitQuota(1, 60))
+            val initial = ProductionLoginRateLimitSettings.parse(encoded, policy)
+            val switchAt = start.plusSeconds(30).toString()
+            val staged = ProductionLoginRateLimitSettings.parse(encoded, policy, nextEncoded, switchAt)
+            val retired = ProductionLoginRateLimitSettings.parse(nextEncoded, policy)
+            val email = "person@example.test"
+            val ip = "192.0.2.41"
+
+            fun attempt(
+                seconds: Long,
+                settings: ProductionLoginRateLimitSettings,
+            ): LoginAttemptDecision {
+                val time = Clock.fixed(start.plusSeconds(seconds), ZoneOffset.UTC)
+                return MongoLoginAttemptRateLimiter(client, name, settings, time).reserveAttempt(email, ip)
+            }
+
+            assertEquals(LoginAttemptDecision.Allowed, attempt(20, initial))
+            assertEquals(LoginAttemptDecision.Rejected(20), attempt(40, staged))
+            assertEquals(LoginAttemptDecision.Rejected(240), attempt(60, staged))
+            assertEquals(LoginAttemptDecision.Allowed, attempt(300, staged))
+            assertEquals(LoginAttemptDecision.Rejected(59), attempt(301, retired))
+
+            val oldKey = LoginRateLimitKeyHasher(secret)
+            val newKey = LoginRateLimitKeyHasher(next)
+            val origin = start.epochSecond / 60
+            val identity = start.epochSecond / 300
+            val documents = db.getCollection(MongoLoginAttemptRateLimiter.COLLECTION_NAME).find().toList()
+            val attempts = documents.associate { it.getString("_id") to it.getLong("attempts") }
+            assertEquals(5, attempts.size)
+            assertEquals(2L, attempts[oldKey.keyFor("origin", ip, origin)])
+            assertEquals(2L, attempts[oldKey.keyFor("identity", email, identity)])
+            assertEquals(1L, attempts[newKey.keyFor("origin", ip, origin + 1)])
+            assertEquals(2L, attempts[newKey.keyFor("origin", ip, origin + 5)])
+            assertEquals(1L, attempts[newKey.keyFor("identity", email, identity + 1)])
+        }
+
+    @Test
+    fun `concurrent requests across replicas permit at most the configured identity quota at switch time`() =
+        withIsolatedDatabase { client, db, name ->
+            val policy = LoginRateLimitPolicy(LoginRateLimitQuota(3, 60), LoginRateLimitQuota(25, 60))
+            val replicas =
+                List(2) {
+                    val settings = ProductionLoginRateLimitSettings.parse(encoded, policy, nextEncoded, now.toString())
+                    MongoLoginAttemptRateLimiter(client, name, settings, clock)
+                }
             val executor = Executors.newFixedThreadPool(12)
             val start = CountDownLatch(1)
             try {
                 val results =
-                    (1..12).map {
+                    (1..12).map { index ->
+                        val limiter = replicas[index % replicas.size]
                         executor.submit(
                             Callable {
                                 check(start.await(10, TimeUnit.SECONDS))
@@ -245,11 +295,10 @@ class MongoLoginAttemptRateLimiterIntegrationTest {
         MongoLoginAttemptRateLimiter(
             client,
             name,
-            LoginRateLimitPolicy(
-                LoginRateLimitQuota(identityMax, 60),
-                LoginRateLimitQuota(originMax, 60),
+            ProductionLoginRateLimitSettings.parse(
+                encoded,
+                LoginRateLimitPolicy(LoginRateLimitQuota(identityMax, 60), LoginRateLimitQuota(originMax, 60)),
             ),
-            secret,
             clock,
         )
 

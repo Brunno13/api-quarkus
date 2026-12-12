@@ -8,36 +8,48 @@ import io.smallrye.jwt.build.Jwt
 import java.security.interfaces.RSAPrivateKey
 import java.time.Clock
 
-/**
- * Signs short-lived access tokens with an RSA private key supplied by the caller.
- *
- * This is deliberately not a CDI bean: production key loading and HTTP exposure
- * must be configured and verified separately. No key material is embedded here.
- */
-class Rs256TokenIssuer(
+class JwtTokenPolicy(
+    val issuer: String,
+    val audience: String,
+    val ttlSeconds: Long = 900,
+) {
+    init {
+        require(issuer.isNotBlank() && issuer == issuer.trim()) { "Invalid JWT issuer" }
+        require(audience.isNotBlank() && audience == audience.trim() && ',' !in audience) {
+            "Configure one JWT audience"
+        }
+        require(ttlSeconds in 1..MAX_TTL_SECONDS) {
+            "Access token lifetime must be between 1 and $MAX_TTL_SECONDS seconds"
+        }
+    }
+
+    private companion object {
+        const val MAX_TTL_SECONDS = 3600L
+    }
+}
+
+/** Only the active private key is available for signing. */
+class Rs256TokenIssuer internal constructor(
     private val signingKey: RSAPrivateKey,
-    private val issuer: String,
-    private val accessTokenTtlSeconds: Long = 900,
-    private val clock: Clock = Clock.systemUTC(),
+    internal val policy: JwtTokenPolicy,
+    internal val verificationKeys: RsaVerificationKeys,
+    private val clock: Clock,
 ) : TokenIssuer {
     init {
         require(signingKey.modulus.bitLength() >= 2048) {
             "RSA signing key must be at least 2048 bits"
         }
-        require(issuer.isNotBlank()) { "Token issuer must not be blank" }
-        require(accessTokenTtlSeconds in 1..3600) {
-            "Access token lifetime must be between 1 and 3600 seconds"
-        }
     }
 
     override fun issue(user: User): IssuedAccessToken {
         val issuedAt = clock.instant().epochSecond
-        val expiresAt = Math.addExact(issuedAt, accessTokenTtlSeconds)
+        val expiresAt = Math.addExact(issuedAt, policy.ttlSeconds)
 
         val signedToken =
             Jwt
                 .claims()
-                .issuer(issuer)
+                .issuer(policy.issuer)
+                .audience(policy.audience)
                 .subject(user.id.toString())
                 .upn(user.email)
                 .groups(user.roles.map { it.name }.toSet())
@@ -45,8 +57,9 @@ class Rs256TokenIssuer(
                 .claim("exp", expiresAt)
                 .jws()
                 .algorithm(SignatureAlgorithm.RS256)
+                .keyId(verificationKeys.activeId)
                 .sign(signingKey)
 
-        return IssuedAccessToken(signedToken, accessTokenTtlSeconds)
+        return IssuedAccessToken(signedToken, policy.ttlSeconds)
     }
 }

@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Test
 import java.nio.charset.StandardCharsets
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.RSAPrivateKey
+import java.security.interfaces.RSAPublicKey
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -41,6 +43,9 @@ class Rs256TokenIssuerTest {
         val payload = json.readTree(decode(parts[1]))
 
         assertEquals("RS256", header["alg"].asText())
+        val digest = MessageDigest.getInstance("SHA-256").digest(signingKeys.public.encoded)
+        assertEquals(Base64.getUrlEncoder().withoutPadding().encodeToString(digest), header["kid"].asText())
+        assertEquals("backend", payload["aud"].asText())
         assertEquals("api-quarkus", payload["iss"].asText())
         assertEquals(user.id.toString(), payload["sub"].asText())
         assertEquals(user.email, payload["upn"].asText())
@@ -91,7 +96,7 @@ class Rs256TokenIssuerTest {
     fun `rejects undersized RSA key`() {
         val undersized = generateKeys(1024).private as RSAPrivateKey
         assertThrows(IllegalArgumentException::class.java) {
-            Rs256TokenIssuer(undersized, "api-quarkus", 900, clock)
+            Rs256TokenIssuer(undersized, JwtTokenPolicy("api-quarkus", "backend"), verificationKeys, clock)
         }
     }
 
@@ -108,8 +113,8 @@ class Rs256TokenIssuerTest {
     ): Rs256TokenIssuer =
         Rs256TokenIssuer(
             signingKeys.private as RSAPrivateKey,
-            issuer,
-            ttlSeconds,
+            JwtTokenPolicy(issuer, "backend", ttlSeconds),
+            verificationKeys,
             clock,
         )
 
@@ -128,6 +133,7 @@ class Rs256TokenIssuerTest {
 
     companion object {
         private val signingKeys: KeyPair = generateKeys()
+        private val verificationKeys = RsaVerificationKeys(signingKeys.public as RSAPublicKey)
 
         private fun generateKeys(bits: Int = 2048): KeyPair =
             KeyPairGenerator.getInstance("RSA").apply { initialize(bits) }.generateKeyPair()

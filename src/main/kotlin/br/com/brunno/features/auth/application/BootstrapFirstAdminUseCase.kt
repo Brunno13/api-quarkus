@@ -25,12 +25,7 @@ class BootstrapFirstAdminUseCase(
             throw InvalidUserEmailFormatException()
         }
 
-        val hash =
-            try {
-                passwordHasher.hash(command.rawPassword)
-            } catch (_: IllegalArgumentException) {
-                throw InvalidInitialPasswordException()
-            }
+        val hash = passwordHasher.hashInitialPassword(command.rawPassword)
 
         val user =
             User(

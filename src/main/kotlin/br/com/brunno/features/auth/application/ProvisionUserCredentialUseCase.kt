@@ -30,13 +30,7 @@ class ProvisionUserCredentialUseCase(
             throw UserCredentialAlreadyExistsException()
         }
 
-        val passwordHash =
-            try {
-                passwordHasher.hash(rawPassword)
-            } catch (_: IllegalArgumentException) {
-                throw InvalidInitialPasswordException()
-            }
-
+        val passwordHash = passwordHasher.hashInitialPassword(rawPassword)
         credentialRepository.create(UserCredential(userId, passwordHash))
     }
 }

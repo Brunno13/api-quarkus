@@ -12,6 +12,7 @@ import jakarta.inject.Inject
 import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -131,10 +132,10 @@ class UserCredentialResourceTest {
 
     @Test
     @TestSecurity(user = "admin", roles = ["ADMIN"])
-    fun `blank password returns HTTP 400`() {
+    fun `blank password meeting the length minimum returns HTTP 400`() {
         given()
             .contentType("application/json")
-            .body("""{"password":"   "}""")
+            .body(mapOf("password" to " ".repeat(15)))
             .`when`()
             .put(path)
             .then()
@@ -147,6 +148,23 @@ class UserCredentialResourceTest {
                 "detail",
                 equalTo("Initial password is invalid"),
             )
+    }
+
+    @Test
+    @TestSecurity(user = "admin", roles = ["ADMIN"])
+    fun `short password returns HTTP 400 without creating credentials`() {
+        val password = "á".repeat(14)
+
+        given()
+            .contentType("application/json")
+            .body(mapOf("password" to password))
+            .`when`()
+            .put(path)
+            .then()
+            .statusCode(400)
+            .body("detail", equalTo("Initial password is invalid"))
+
+        assertNull(credentials.findByUserId(existingId))
     }
 
     @Test

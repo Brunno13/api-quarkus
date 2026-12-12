@@ -82,6 +82,16 @@ class MongoInitialAdminBootstrapIntegrationTest {
         }
 
     @Test
+    fun `interruption after reservation blocks a fresh bootstrap before any credential is written`() =
+        withIsolatedDatabase { client, db, dbName ->
+            MongoInitialAdminBootstrapWriteGate(client, dbName).reserveOnce()
+
+            assertEquals(0L, db.getCollection("user_credentials").countDocuments())
+            assertEquals(0L, db.getCollection("users").countDocuments())
+            assertRetryLeavesStateIntact(client, db)
+        }
+
+    @Test
     fun `duplicate reservation never removes or replaces initial claim`() =
         withIsolatedDatabase { client, db, dbName ->
             val gate = MongoInitialAdminBootstrapWriteGate(client, dbName)
@@ -187,10 +197,32 @@ class MongoInitialAdminBootstrapIntegrationTest {
             assertEquals(1L, db.getCollection("admin_bootstrap").countDocuments())
             assertEquals(1L, db.getCollection("user_credentials").countDocuments())
             assertEquals(0L, db.getCollection("users").countDocuments())
-            assertThrows(InitialAdminAlreadyConfiguredException::class.java) {
-                store.createFirstAdmin(user, credential)
-            }
+            assertRetryLeavesStateIntact(client, db)
         }
+
+    private fun assertRetryLeavesStateIntact(
+        client: MongoClient,
+        db: MongoDatabase,
+    ) {
+        val gate = MongoInitialAdminBootstrapWriteGate(client, db.name)
+        val freshStore = ReservedInitialAdminBootstrapStore(gate, MongoBackedUsers(db))
+        val reservation = db.getCollection("admin_bootstrap")
+        val claim = requireNotNull(reservation.find(Filters.eq("_id", "initial-admin")).first())
+        assertEquals("consumed", claim.getString("state"))
+        val credentials = db.getCollection("user_credentials")
+        val before = credentials.find().toList()
+
+        assertThrows(InitialAdminAlreadyConfiguredException::class.java) {
+            BootstrapFirstAdminUseCase(freshStore, BcryptPasswordHasher()).execute(
+                BootstrapFirstAdminCommand("Retry", "retry@example.test", "different test passphrase"),
+            )
+        }
+
+        assertEquals(1L, reservation.countDocuments())
+        assertEquals(claim, reservation.find().first())
+        assertEquals(0L, db.getCollection("users").countDocuments())
+        assertTrue(before == credentials.find().toList(), "Retry changed credentials")
+    }
 
     private fun candidate(): Pair<User, UserCredential> {
         val id = UUID.randomUUID()
