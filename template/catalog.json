@@ -1,0 +1,10 @@
+{
+  "serviceName": "catalog-api",
+  "gradleGroup": "org.example",
+  "projectVersion": "1.0.0-SNAPSHOT",
+  "basePackage": "org.example.catalog",
+  "openApiTitle": "Catalog API",
+  "openApiVersion": "0.1.0",
+  "imageName": "catalog-api",
+  "databaseName": "catalog_api"
+}
