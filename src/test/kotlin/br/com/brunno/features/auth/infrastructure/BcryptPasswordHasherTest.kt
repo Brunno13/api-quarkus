@@ -41,6 +41,16 @@ class BcryptPasswordHasherTest {
     }
 
     @Test
+    fun `accepts exactly 72 UTF8 bytes and rejects an appended byte without truncation`() {
+        val password = "á".repeat(36)
+        val hash = hasher.hash(password)
+
+        assertTrue(hasher.verify(password, hash))
+        assertFalse(hasher.verify("${password}x", hash))
+        assertThrows(IllegalArgumentException::class.java) { hasher.hash("${password}x") }
+    }
+
+    @Test
     fun `passwords exceeding 72 UTF8 bytes are rejected`() {
         val password = "á".repeat(37) // 74 bytes in UTF-8
 

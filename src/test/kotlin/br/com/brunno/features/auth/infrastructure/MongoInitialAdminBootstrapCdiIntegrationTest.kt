@@ -7,9 +7,13 @@ import br.com.brunno.features.auth.application.InitialAdminAlreadyConfiguredExce
 import br.com.brunno.features.auth.application.InitialAdminBootstrapStore
 import br.com.brunno.features.auth.application.InvalidCredentialsException
 import br.com.brunno.features.auth.application.PasswordHasher
+import br.com.brunno.features.auth.application.hashInitialPassword
 import br.com.brunno.features.users.domain.UserRole
+import com.mongodb.WriteConcern
 import com.mongodb.client.MongoClient
+import com.mongodb.client.MongoDatabase
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.QuarkusTestProfile
 import io.quarkus.test.junit.TestProfile
@@ -19,6 +23,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.util.UUID
@@ -58,8 +63,7 @@ class MongoInitialAdminBootstrapCdiIntegrationTest {
         return dbName
     }
 
-    @Test
-    fun `bootstraps and authenticates ADMIN using real CDI Mongo repositories`() {
+    private fun withIsolatedDatabase(block: (MongoDatabase) -> Unit) {
         val dbName = checkedBootstrapDatabaseName()
         val nonce = dbName.removePrefix("api_quarkus_it_bootstrap_cdi_")
         val database = mongoClient.getDatabase(dbName)
@@ -71,6 +75,19 @@ class MongoInitialAdminBootstrapCdiIntegrationTest {
 
         ownershipCollection.insertOne(Document("_id", "owner").append("nonce", nonce))
         try {
+            block(database)
+        } finally {
+            val marker = ownershipCollection.find(Filters.eq("_id", "owner")).first()
+            check(marker?.getString("nonce") == nonce) {
+                "Refusing to drop a database without its original ownership marker"
+            }
+            database.drop()
+        }
+    }
+
+    @Test
+    fun `bootstraps and authenticates ADMIN using real CDI Mongo repositories`() =
+        withIsolatedDatabase { database ->
             val password = "bootstrap-cdi-test-password"
             val bootstrap = BootstrapFirstAdminUseCase(store, hasher)
             val created =
@@ -116,14 +133,45 @@ class MongoInitialAdminBootstrapCdiIntegrationTest {
             }
             assertEquals(1L, database.getCollection("users").countDocuments())
             assertEquals(1L, database.getCollection("user_credentials").countDocuments())
-        } finally {
-            val marker = ownershipCollection.find(Filters.eq("_id", "owner")).first()
-            check(marker?.getString("nonce") == nonce) {
-                "Refusing to drop a database without its original ownership marker"
-            }
-            database.drop()
         }
-    }
+
+    @Test
+    fun `offline recovery changes only the existing ADMIN credential and keeps bootstrap consumed`() =
+        withIsolatedDatabase { database ->
+            val bootstrap = BootstrapFirstAdminUseCase(store, hasher)
+            val original = "original test passphrase"
+            val replacement = "replacement test passphrase"
+            val admin = bootstrap.execute(BootstrapFirstAdminCommand("Admin", "admin@example.test", original))
+            val reservations = database.getCollection("admin_bootstrap")
+            val claim = requireNotNull(reservations.find(Filters.eq("_id", "initial-admin")).first())
+            assertEquals("consumed", claim.getString("state"))
+            val id = Filters.eq("_id", admin.id.toString())
+            val users = database.getCollection("users")
+            val before = requireNotNull(users.find(id).first())
+            val credentials = database.getCollection("user_credentials").withWriteConcern(WriteConcern.JOURNALED)
+            val currentHash = requireNotNull(credentials.find(id).first()?.getString("passwordHash"))
+
+            // Rehearse the operator procedure only inside the owned, disposable database.
+            val expected = Filters.and(id, Filters.eq("passwordHash", currentHash))
+            val update = Updates.set("passwordHash", hasher.hashInitialPassword(replacement))
+            val result = credentials.updateOne(expected, update)
+            assertEquals(1L, result.matchedCount)
+            assertEquals(1L, result.modifiedCount)
+            assertEquals(0L, credentials.updateOne(expected, update).matchedCount)
+
+            assertThrows(InitialAdminAlreadyConfiguredException::class.java) {
+                bootstrap.execute(BootstrapFirstAdminCommand("Another", "another@example.test", original))
+            }
+            assertThrows(InvalidCredentialsException::class.java) {
+                authenticate.execute(admin.email, original)
+            }
+            assertEquals(admin, authenticate.execute(admin.email, replacement))
+            assertEquals(1L, credentials.countDocuments())
+            assertEquals(1L, users.countDocuments())
+            assertTrue(before == users.find(id).first(), "Recovery changed the user")
+            assertEquals(1L, reservations.countDocuments())
+            assertEquals(claim, reservations.find().first())
+        }
 }
 
 /** Must remain separate from the pre-existing MongoIntegrationTestProfile. */

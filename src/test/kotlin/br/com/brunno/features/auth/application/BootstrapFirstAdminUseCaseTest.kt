@@ -69,6 +69,20 @@ class BootstrapFirstAdminUseCaseTest {
     }
 
     @Test
+    fun `rejects 14 Unicode code points before hashing or reserving the first admin`() {
+        val store = FakeStore()
+        val hasher = FakeHasher()
+        val shortPassword = "a".repeat(13) + "🔑"
+
+        assertThrows(InvalidInitialPasswordException::class.java) {
+            useCase(store, hasher).execute(BootstrapFirstAdminCommand("Admin", "admin@example.test", shortPassword))
+        }
+
+        assertEquals(0, store.calls)
+        assertEquals(0, hasher.inputs.size)
+    }
+
+    @Test
     fun `maps invalid password to existing provisioning error without writing`() {
         val store = FakeStore()
         val hasher = FakeHasher(failure = IllegalArgumentException("raw password rejected"))
