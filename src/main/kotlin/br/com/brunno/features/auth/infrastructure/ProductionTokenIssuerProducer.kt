@@ -1,11 +1,10 @@
 package br.com.brunno.features.auth.infrastructure
 
-import br.com.brunno.features.auth.application.TokenIssuer
 import io.quarkus.arc.profile.IfBuildProfile
 import io.quarkus.runtime.Startup
-import jakarta.enterprise.context.ApplicationScoped
 import jakarta.enterprise.context.Dependent
 import jakarta.enterprise.inject.Produces
+import jakarta.inject.Singleton
 import org.eclipse.microprofile.config.inject.ConfigProperty
 import java.net.URI
 import java.nio.file.Path
@@ -16,14 +15,16 @@ import java.util.Optional
 @IfBuildProfile("prod")
 class ProductionTokenIssuerProducer {
     @Produces
-    @ApplicationScoped
+    @Singleton
     @Startup
     fun tokenIssuer(
         @ConfigProperty(name = "app.auth.jwt.private-key-path") privateKeyLocation: Optional<String>,
-        @ConfigProperty(name = "mp.jwt.verify.publickey.location") verificationKeyLocation: String,
+        @ConfigProperty(name = "app.auth.jwt.public-key-location") verificationKeyLocation: String,
         @ConfigProperty(name = "mp.jwt.verify.issuer") issuer: String,
+        @ConfigProperty(name = "mp.jwt.verify.audiences") audience: String,
+        @ConfigProperty(name = "app.auth.jwt.secondary-public-key-location") secondaryLocation: Optional<String>,
         @ConfigProperty(name = "app.auth.jwt.access-token-ttl-seconds", defaultValue = "900") ttl: Long,
-    ): TokenIssuer {
+    ): Rs256TokenIssuer {
         val privateLocation =
             privateKeyLocation
                 .filter { it.isNotBlank() }
@@ -31,8 +32,8 @@ class ProductionTokenIssuerProducer {
         return ExternalRsaJwtIssuerFactory().create(
             externalFilePath(privateLocation),
             externalFilePath(verificationKeyLocation),
-            issuer,
-            ttl,
+            JwtTokenPolicy(issuer, audience, ttl),
+            secondaryLocation.map(::externalFilePath).orElse(null),
         )
     }
 
