@@ -1,11 +1,19 @@
 package br.com.brunno.features.auth.api.dto
 
 import br.com.brunno.features.auth.application.AuthenticatedSession
+import org.eclipse.microprofile.openapi.annotations.media.Schema
 
 /** Separate from the dev/test mock DTO, whose user ID is a Long. */
 data class PersistedLoginResponse(
+    @field:Schema(description = "Reusable access JWT for the Authorization header. Never log this value.")
     val accessToken: String,
+    @field:Schema(enumeration = ["Bearer"])
     val tokenType: String,
+    @field:Schema(
+        description = "Lifetime in seconds from issuance. Requests do not extend expiration.",
+        minimum = "1",
+        maximum = "3600",
+    )
     val expiresIn: Long,
     val user: PersistedAuthenticatedUserResponse,
 ) {
