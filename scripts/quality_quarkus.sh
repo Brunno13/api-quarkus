@@ -41,56 +41,7 @@ identity_gradle() {
 }
 
 test_summary() {
-  local report_dir="${1:-build/test-results/test}" prefix="${2:-}"
-  local files=0 total=0 failures=0 errors=0 skipped=0 xml header
-  local -a xmls=()
-  shopt -s nullglob
-  xmls=("$report_dir"/TEST-*.xml)
-  shopt -u nullglob
-  files=${#xmls[@]}
-  if (( files == 0 )); then
-    echo "${prefix}TEST_REPORT=FAIL (no JUnit XML files)" >&2
-    return 1
-  fi
-  for xml in "${xmls[@]}"; do
-    header="$(head -c 2048 "$xml")"
-    if [[ $header =~ tests=\"([0-9]+)\" ]]; then
-      (( total += BASH_REMATCH[1] )) || true
-    else
-      echo "${prefix}TEST_REPORT=FAIL (tests count missing: $xml)" >&2
-      return 1
-    fi
-    if [[ $header =~ failures=\"([0-9]+)\" ]]; then
-      (( failures += BASH_REMATCH[1] )) || true
-    elif [[ -n $prefix ]]; then
-      echo "${prefix}TEST_REPORT=FAIL (failures count missing)" >&2
-      return 1
-    fi
-    if [[ $header =~ errors=\"([0-9]+)\" ]]; then
-      (( errors += BASH_REMATCH[1] )) || true
-    elif [[ -n $prefix ]]; then
-      echo "${prefix}TEST_REPORT=FAIL (errors count missing)" >&2
-      return 1
-    fi
-    if [[ -n $prefix ]]; then
-      if [[ $header =~ skipped=\"([0-9]+)\" ]]; then
-        (( skipped += BASH_REMATCH[1] )) || true
-      else
-        echo "${prefix}TEST_REPORT=FAIL (skipped count missing)" >&2
-        return 1
-      fi
-    fi
-  done
-  echo "${prefix}JUNIT_XML_FILES=$files"
-  echo "${prefix}JUNIT_TESTS=$total FAILURES=$failures ERRORS=$errors"
-  if [[ -n $prefix ]]; then
-    echo "${prefix}JUNIT_SKIPPED=$skipped"
-  fi
-  if (( total == 0 || failures > 0 || errors > 0 || skipped > 0 )); then
-    echo "${prefix}TEST_REPORT=FAIL" >&2
-    return 1
-  fi
-  echo "${prefix}TEST_REPORT=PASS"
+  java scripts/ci/AqkJUnitSummary.java "${1:-build/test-results/test}" "${2:-}"
 }
 
 coverage_summary() {
@@ -140,6 +91,7 @@ case "$MODE" in
     echo 'AQK7_IDENTITY_STATIC_GATE=PASS'
     ;;
   tests)
+    java scripts/ci/AqkJUnitSummary.java --self-test
     echo '===== AQK-5 TESTS ====='
     bash ./gradlew clean test "${gradle_args[@]}"
     test_summary
@@ -157,6 +109,7 @@ case "$MODE" in
     coverage_summary
     ;;
   all)
+    java scripts/ci/AqkJUnitSummary.java --self-test
     echo '===== AQK-16 FULL LOCAL CHECK ====='
     bash ./gradlew clean spotlessKotlinCheck check "${gradle_args[@]}"
     echo 'SPOTLESS_KOTLIN_CHECK=PASS'
