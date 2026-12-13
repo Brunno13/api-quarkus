@@ -20,6 +20,7 @@ class TemplateIdentity internal constructor(
             "Reserved basePackage segment"
         }
         require(basePackage.substringBefore('.') !in setOf("kotlin", "java")) { "Reserved basePackage root" }
+        require(databaseName !in setOf("admin", "local", "config")) { "Reserved databaseName" }
         require(!databaseName.startsWith("api_quarkus_it_")) { "Integration database prefix is reserved" }
     }
 

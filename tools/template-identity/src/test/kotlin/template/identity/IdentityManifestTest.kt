@@ -111,6 +111,12 @@ class IdentityManifestTest {
         reject(valid.replace("catalog-api", "x".repeat(129)))
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["admin", "local", "config"])
+    fun `rejects MongoDB reserved database names`(name: String) {
+        reject(valid.replace("catalog_api", name))
+    }
+
     @Test
     fun `accepts boundary lengths and a dotted version qualifier`() {
         val content =
