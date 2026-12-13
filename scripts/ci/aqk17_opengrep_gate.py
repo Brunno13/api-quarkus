@@ -12,6 +12,12 @@ from collections import Counter
 from pathlib import Path
 
 PROBE_RULE = "aqk17-kotlin-weak-message-digest"
+KOTLIN_TARGETS = (
+    ("MAIN", "src/main/kotlin"),
+    ("TEST", "src/test/kotlin"),
+    ("IDENTITY_MAIN", "tools/template-identity/src/main/kotlin"),
+    ("IDENTITY_TEST", "tools/template-identity/src/test/kotlin"),
+)
 
 
 def summarize(report: object, *, probe: bool = False) -> tuple[int, int, Counter[str]]:
@@ -53,7 +59,7 @@ def normalize_source_path(path: str) -> str:
     return normalized
 
 
-def verify_coverage(report: object, tracked: set[str]) -> tuple[int, int]:
+def verify_coverage(report: object, tracked: set[str]) -> tuple[int, ...]:
     """Fail closed when the scanner silently skips any tracked Kotlin file."""
     if not isinstance(report, dict):
         raise ValueError("invalid report")
@@ -67,19 +73,22 @@ def verify_coverage(report: object, tracked: set[str]) -> tuple[int, int]:
     actual = set(normalized)
     if len(actual) != len(normalized):
         raise ValueError("duplicate scanned targets")
-    tracked_main = {p for p in tracked if p.startswith("src/main/kotlin/") and p.endswith(".kt")}
-    tracked_test = {p for p in tracked if p.startswith("src/test/kotlin/") and p.endswith(".kt")}
-    if not tracked_main or not tracked_test:
-        raise ValueError("missing tracked main or test Kotlin sources")
-    if tracked_main | tracked_test != actual:
+    groups = [
+        {p for p in tracked if p.startswith(directory + "/") and p.endswith(".kt")}
+        for _, directory in KOTLIN_TARGETS
+    ]
+    if any(not group for group in groups):
+        raise ValueError("missing tracked Kotlin source group")
+    expected = set().union(*groups)
+    if expected != tracked or expected != actual:
         raise ValueError("incomplete or unexpected Kotlin scan coverage")
-    return len(tracked_main), len(tracked_test)
+    return tuple(len(group) for group in groups)
 
 
 def tracked_kotlin_sources() -> set[str]:
     """Get the authoritative tracked-file inventory without exposing paths."""
     output = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "src/main/kotlin", "src/test/kotlin"],
+        ["git", "ls-files", "-z", "--", *(directory for _, directory in KOTLIN_TARGETS)],
         stderr=subprocess.DEVNULL,
     )
     return {
@@ -110,18 +119,27 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("invalid findings count was accepted")
-    tracked = {"src/main/kotlin/A.kt", "src/test/kotlin/B.kt"}
-    both = {**ok, "paths": {"scanned": ["./src/main/kotlin/A.kt", "src/test/kotlin/B.kt"]}}
-    assert verify_coverage(both, tracked) == (1, 1)
-    incomplete = {**ok, "paths": {"scanned": ["src/main/kotlin/A.kt"]}}
-    duplicate = {**ok, "paths": {"scanned": ["src/main/kotlin/A.kt", "src/main/kotlin/A.kt", "src/test/kotlin/B.kt"]}}
-    substitute = {**ok, "paths": {"scanned": ["src/main/kotlin/A.kt", "src/test/kotlin/C.kt"]}}
-    for report in (incomplete, duplicate, substitute):
+    tracked = {directory + "/Example.kt" for _, directory in KOTLIN_TARGETS}
+    paths = sorted(tracked)
+    complete = {**ok, "paths": {"scanned": ["./" + p for p in paths]}}
+    assert verify_coverage(complete, tracked) == (1, 1, 1, 1)
+    # Every source group is mandatory, not just the total number of files.
+    invalid_scans = [
+        [p for p in paths if p != missing] for missing in paths
+    ] + [paths + [paths[0]], paths[:-1] + ["unexpected.kt"]]
+    for scanned in invalid_scans:
         try:
-            verify_coverage(report, tracked)
+            verify_coverage({**ok, "paths": {"scanned": scanned}}, tracked)
         except ValueError:
             continue
         raise AssertionError("incomplete or substituted scan unexpectedly passed")
+    for missing in paths:
+        reduced = tracked - {missing}
+        try:
+            verify_coverage({**ok, "paths": {"scanned": sorted(reduced)}}, reduced)
+        except ValueError:
+            continue
+        raise AssertionError("missing tracked source group unexpectedly passed")
     bad = [
         {**ok, "paths": {"scanned": []}},
         {**ok, "paths": {"scanned": ["README.md"]}},
@@ -155,7 +173,7 @@ def main() -> int:
         report = json.loads(Path(path).read_text(encoding="utf-8"))
         scanned, findings, rule_counts = summarize(report, probe=probe)
         if not probe:
-            main_count, test_count = verify_coverage(report, tracked_kotlin_sources())
+            counts = verify_coverage(report, tracked_kotlin_sources())
     except (OSError, UnicodeError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"AQK_17_OPENGREP_GATE=FAIL ({type(exc).__name__})", file=sys.stderr)
         return 1
@@ -163,9 +181,9 @@ def main() -> int:
         print("AQK_17_OPENGREP_PROBE=PASS")
         return 0
     print("===== AQK-17 OPENGREP KOTLIN BLOCKING GATE =====")
-    print(f"OPENGREP_TRACKED_KOTLIN_FILES={main_count + test_count}")
-    print(f"OPENGREP_SCANNED_MAIN_KOTLIN_FILES={main_count}")
-    print(f"OPENGREP_SCANNED_TEST_KOTLIN_FILES={test_count}")
+    print(f"OPENGREP_TRACKED_KOTLIN_FILES={sum(counts)}")
+    for (label, _), count in zip(KOTLIN_TARGETS, counts, strict=True):
+        print(f"OPENGREP_SCANNED_{label}_KOTLIN_FILES={count}")
     print(f"OPENGREP_SCANNED_KOTLIN_FILES={scanned}")
     print("OPENGREP_KOTLIN_COVERAGE=PASS")
     print(f"OPENGREP_FINDINGS_TOTAL={findings}")

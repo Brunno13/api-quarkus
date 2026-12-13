@@ -22,6 +22,11 @@ FIXTURE_PATH = (
     'src/test/kotlin/br/com/brunno/features/auth/'
     'infrastructure/Pkcs8RsaPrivateKeyLoaderTest.kt'
 )
+# Historical fingerprints describe the files as committed, even in a renamed fork.
+HISTORICAL_FIXTURE_PATH = (
+    'src/test/kotlin/br/com/brunno/features/auth/infrastructure/'
+    'Pkcs8RsaPrivateKeyLoaderTest.kt'
+)
 HISTORICAL_COMMIT = '452f631eb0e00311971c947896f37159d48cfc72'
 SPOTLESS_COMMIT = '040c6079ffaf54fe29ec30464d0bf3ffdcb24ce3'
 # Exact commit that introduced the gate self-scan literals, reviewed separately.
@@ -88,7 +93,7 @@ def reviewed_synthetic_line(
 
 def expected_ignore_for_source(source: list[str]) -> list[str]:
     marker = reviewed_fingerprint_line(source)
-    base64 = reviewed_synthetic_line(
+    reviewed_synthetic_line(
         source, EXPECTED_BASE64_TEST, EXPECTED_BASE64_PATH, EXPECTED_BASE64_PEM,
     )
     der = reviewed_synthetic_line(
@@ -96,9 +101,9 @@ def expected_ignore_for_source(source: list[str]) -> list[str]:
     )
     return [
         f'{FIXTURE_PATH}:private-key:{marker}',
-        f'{HISTORICAL_COMMIT}:{FIXTURE_PATH}:private-key:64',
+        f'{HISTORICAL_COMMIT}:{HISTORICAL_FIXTURE_PATH}:private-key:64',
         f'{FIXTURE_PATH}:private-key:{der}',
-        f'{SPOTLESS_COMMIT}:{FIXTURE_PATH}:private-key:{base64}',
+        f'{SPOTLESS_COMMIT}:{HISTORICAL_FIXTURE_PATH}:private-key:93',
         f'{GATE_SELF_SCAN_COMMIT}:{GATE_SELF_SCAN_PATH}:private-key:40',
         f'{GATE_SELF_SCAN_COMMIT}:{GATE_SELF_SCAN_PATH}:private-key:306',
     ]
@@ -115,9 +120,13 @@ def validate_reviewed_exception(root: Path) -> None:
         raise ValueError('unexpected Gitleaks ignore fingerprints')
 
 
+def fixture_for_scan(name: str) -> str:
+    return HISTORICAL_FIXTURE_PATH if name == 'history' else FIXTURE_PATH
+
+
 def reviewed_finding_label(name: str, finding: dict, source: list[str]) -> str:
     """Classify only known synthetic fixtures without revealing report fields."""
-    if (finding.get('File') != FIXTURE_PATH or
+    if (finding.get('File') != fixture_for_scan(name) or
             finding.get('RuleID') != 'private-key'):
         return '-'
     line = finding.get('StartLine')
@@ -149,7 +158,7 @@ def print_safe_finding_metadata(
         path = raw_path if (isinstance(raw_path, str) and
                             0 < len(raw_path) <= 240 and raw_path.isascii() and
                             all(char.isalnum() or char in './_-' for char in raw_path)) else '-'
-        reviewed = 'yes' if raw_path == FIXTURE_PATH else 'no'
+        reviewed = 'yes' if raw_path == fixture_for_scan(name) else 'no'
         start = finding.get('StartLine')
         start_line = start if type(start) is int and 0 < start < 1000000 else '-'
         fingerprint = finding.get('Fingerprint')
@@ -239,7 +248,8 @@ def self_test() -> bool:
             ignore.write_text('\n'.join(expected) + '\n', encoding='ascii')
             validate_reviewed_exception(root)
 
-            # Whitespace/formatting shifts must not require rewriting gate code.
+            # Formatting current files must never change a commit-bound fingerprint.
+            historical = [entry for entry in expected if entry.count(':') == 3]
             lines.insert(0, '// formatter inserted a line')
             fixture.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             try:
@@ -248,6 +258,8 @@ def self_test() -> bool:
             except ValueError:
                 pass
             expected = expected_ignore_for_source(lines)
+            if len(historical) != 4 or historical != [e for e in expected if e.count(':') == 3]:
+                raise AssertionError('historical fingerprint changed with current fixture')
             ignore.write_text('\n'.join(expected) + '\n', encoding='ascii')
             validate_reviewed_exception(root)
             reports = root / REPORT_DIR_NAME
@@ -332,11 +344,20 @@ def self_test() -> bool:
                 ('current', reviewed_synthetic_line(clean, EXPECTED_DER_TEST,
                      EXPECTED_DER_PATH, EXPECTED_DER_PEM), '', 'invalid-der'),
                 ('history', 93, SPOTLESS_COMMIT, 'invalid-base64'),
+                ('history', 64, HISTORICAL_COMMIT, 'invalid-marker'),
             ):
-                finding = {'File': FIXTURE_PATH, 'RuleID': 'private-key',
+                finding = {'File': fixture_for_scan(scan), 'RuleID': 'private-key',
                            'StartLine': line, 'Commit': commit}
                 if reviewed_finding_label(scan, finding, clean) != expected_label:
                     raise AssertionError('fixture classification failed')
+                for field, value in (('File', 'unreviewed.kt'), ('RuleID', 'other'),
+                                     ('StartLine', 1), ('Commit', 'a' * 40)):
+                    if reviewed_finding_label(scan, {**finding, field: value}, clean) != '-':
+                        raise AssertionError('unreviewed finding classified as a fixture')
+                if FIXTURE_PATH != HISTORICAL_FIXTURE_PATH:
+                    other = FIXTURE_PATH if scan == 'history' else HISTORICAL_FIXTURE_PATH
+                    if reviewed_finding_label(scan, {**finding, 'File': other}, clean) != '-':
+                        raise AssertionError('current and historical paths conflated')
         print('AQK_15_GITLEAKS_SELFTEST=PASS')
         return True
     except (OSError, ValueError, AssertionError) as error:

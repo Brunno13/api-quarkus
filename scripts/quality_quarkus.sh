@@ -30,39 +30,18 @@ fi
 java -version
 gradle_args=(--no-daemon --console=plain --max-workers=2)
 
+# The tool is a separate Gradle build, with no Quarkus runtime dependency.
+# Reuse the memory settings validated on the disposable AQK-7 fork.
+identity_gradle_args=(--no-daemon --console=plain --no-parallel --max-workers=1
+  '-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:-HeapDumpOnOutOfMemoryError'
+  '-Pkotlin.compiler.execution.strategy=in-process')
+
+identity_gradle() {
+  bash ./gradlew -p tools/template-identity "$@" "${identity_gradle_args[@]}"
+}
+
 test_summary() {
-  local files=0 total=0 failures=0 errors=0 xml header
-  local -a xmls=()
-  shopt -s nullglob
-  xmls=(build/test-results/test/TEST-*.xml)
-  shopt -u nullglob
-  files=${#xmls[@]}
-  if (( files == 0 )); then
-    echo 'TEST_REPORT=FAIL (no JUnit XML files)' >&2
-    return 1
-  fi
-  for xml in "${xmls[@]}"; do
-    header="$(head -c 2048 "$xml")"
-    if [[ $header =~ tests=\"([0-9]+)\" ]]; then
-      (( total += BASH_REMATCH[1] )) || true
-    else
-      echo "TEST_REPORT=FAIL (tests count missing: $xml)" >&2
-      return 1
-    fi
-    if [[ $header =~ failures=\"([0-9]+)\" ]]; then
-      (( failures += BASH_REMATCH[1] )) || true
-    fi
-    if [[ $header =~ errors=\"([0-9]+)\" ]]; then
-      (( errors += BASH_REMATCH[1] )) || true
-    fi
-  done
-  echo "JUNIT_XML_FILES=$files"
-  echo "JUNIT_TESTS=$total FAILURES=$failures ERRORS=$errors"
-  if (( total == 0 || failures > 0 || errors > 0 )); then
-    echo 'TEST_REPORT=FAIL' >&2
-    return 1
-  fi
-  echo 'TEST_REPORT=PASS'
+  java scripts/ci/AqkJUnitSummary.java "${1:-build/test-results/test}" "${2:-}"
 }
 
 coverage_summary() {
@@ -107,11 +86,19 @@ case "$MODE" in
     echo 'SPOTLESS_KOTLIN_CHECK=PASS'
     echo 'DETEKT_BASELINE=PASS'
     echo 'AQK16_CPD_DUPLICATION_GATE=PASS'
+    echo '===== AQK-7 TEMPLATE IDENTITY STATIC CHECKS ====='
+    identity_gradle spotlessKotlinCheck detekt
+    echo 'AQK7_IDENTITY_STATIC_GATE=PASS'
     ;;
   tests)
+    java scripts/ci/AqkJUnitSummary.java --self-test
     echo '===== AQK-5 TESTS ====='
     bash ./gradlew clean test "${gradle_args[@]}"
     test_summary
+    echo '===== AQK-7 TEMPLATE IDENTITY TESTS AND CHECK ====='
+    identity_gradle clean test validateIdentity checkIdentity
+    test_summary tools/template-identity/build/test-results/test AQK7_IDENTITY_
+    echo 'AQK7_IDENTITY_TEST_GATE=PASS'
     ;;
   coverage)
     # Woodpecker workflows do not share test artifacts: running the test
@@ -122,12 +109,17 @@ case "$MODE" in
     coverage_summary
     ;;
   all)
+    java scripts/ci/AqkJUnitSummary.java --self-test
     echo '===== AQK-16 FULL LOCAL CHECK ====='
     bash ./gradlew clean spotlessKotlinCheck check "${gradle_args[@]}"
     echo 'SPOTLESS_KOTLIN_CHECK=PASS'
     echo 'AQK16_CPD_DUPLICATION_GATE=PASS'
     test_summary
     coverage_summary
+    echo '===== AQK-7 TEMPLATE IDENTITY FULL CHECK ====='
+    identity_gradle clean spotlessKotlinCheck check
+    test_summary tools/template-identity/build/test-results/test AQK7_IDENTITY_
+    echo 'AQK7_IDENTITY_FULL_GATE=PASS'
     echo 'AQK_5_CI_QUALITY_GATE=PASS'
     ;;
 esac
