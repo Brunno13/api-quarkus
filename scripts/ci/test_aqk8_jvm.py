@@ -14,7 +14,7 @@ class JvmPackageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.identity = json.loads(Path("template/identity.json").read_bytes())
-        cls.source = dict(commitSha="a" * 40, pipelineNumber=12, event="pull_request", dirty=False)
+        cls.source = dict(commitSha="a" * 40, pipelineNumber=12, pipelineReruns=0, event="pull_request", dirty=False)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -45,6 +45,8 @@ class JvmPackageTest(unittest.TestCase):
         extracted = self.work / "e2e-app"
         manifest = jvm.package(jvm.APP, self.output, self.identity, {**self.source, "event": "push"})
         self.assertEqual(jvm.inventory(extracted, self.identity), jvm.inventory(jvm.APP, self.identity))
+        expected = manifest["inventorySha256"]
+        self.assertEqual(jvm.inventory_digest(jvm.inventory(extracted, self.identity)), expected)
         self.assertEqual(len(list(self.output.iterdir())), 3)
         archive = self.output / manifest["fileName"]
         with self.assertRaisesRegex(jvm.InvalidCandidate, "already exists"):
@@ -53,6 +55,10 @@ class JvmPackageTest(unittest.TestCase):
         with self.assertRaisesRegex(jvm.InvalidCandidate, "unexpected archive member"):
             jvm.verify_archive(archive, manifest["sha256"], {}, bad)
         self.assertFalse(bad.exists())
+        with (extracted / jvm.GENERATED).open("ab") as out:
+            out.write(b"changed after extraction")
+        self.assertEqual(jvm.digest(archive), manifest["sha256"])
+        self.assertNotEqual(jvm.inventory_digest(jvm.inventory(extracted, self.identity)), expected)
 
     def test_drift_and_unexpected_files(self):
         for key in ("serviceName", "projectVersion"):
@@ -106,11 +112,14 @@ class JvmPackageTest(unittest.TestCase):
 
     def test_checkout_and_event_guards(self):
         env = dict(CI_COMMIT_SHA="a" * 40, CI_COMMIT_BRANCH="main",
-                   CI_PIPELINE_NUMBER="12", CI_PIPELINE_EVENT="pull_request")
+                   CI_PIPELINE_NUMBER="12", CI_PIPELINE_EVENT="pull_request", CI_PIPELINE_RERUNS="")
+        with patch.dict("os.environ", {**env, "CI_PIPELINE_RERUNS": "2"}), \
+                patch("subprocess.check_output", side_effect=["a" * 40, ""]):
+            self.assertEqual(jvm.provenance()["pipelineReruns"], 2)
         for overrides, dirty in [({}, ""), ({"CI_PIPELINE_EVENT": "push"}, ""),
                                  ({"CI_COMMIT_SHA": "b" * 40}, ""), ({"CI_PIPELINE_EVENT": "tag"}, ""),
                                  ({"CI_COMMIT_BRANCH": "other"}, ""), ({"CI_PIPELINE_NUMBER": ""}, ""),
-                                 ({}, " M README.md")]:
+                                 ({"CI_PIPELINE_RERUNS": "-1"}, ""), ({}, " M README.md")]:
             with patch.dict("os.environ", {**env, **overrides}), \
                     patch("subprocess.check_output", side_effect=["a" * 40, dirty]):
                 if not dirty and (not overrides or "push" in overrides.values()):

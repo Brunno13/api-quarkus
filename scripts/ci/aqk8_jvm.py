@@ -45,14 +45,16 @@ def provenance(local=False):
     dirty = bool(git("status", "--porcelain"))
     require(re.fullmatch("[0-9a-f]{40}", sha), "invalid Git revision")
     if local:
-        return dict(commitSha=sha, event="local", pipelineNumber=None, dirty=dirty)
+        return dict(commitSha=sha, event="local", pipelineNumber=None, pipelineReruns=None, dirty=dirty)
     event = os.getenv("CI_PIPELINE_EVENT")
     number = os.getenv("CI_PIPELINE_NUMBER", "")
     require(not dirty and sha == os.getenv("CI_COMMIT_SHA"), "checkout differs from CI commit")
     require(event in ("push", "pull_request") and os.getenv("CI_COMMIT_BRANCH") == "main",
             "unexpected CI event or target")
     require(re.fullmatch("[1-9][0-9]{0,17}", number), "invalid pipeline number")
-    return dict(commitSha=sha, event=event, pipelineNumber=int(number), dirty=False)
+    reruns = os.getenv("CI_PIPELINE_RERUNS") or "0"
+    require(re.fullmatch("0|[1-9][0-9]{0,8}", reruns), "invalid pipeline retry count")
+    return dict(commitSha=sha, event=event, pipelineNumber=int(number), pipelineReruns=int(reruns), dirty=False)
 
 
 def jar_manifest(jar, identity):
@@ -154,6 +156,12 @@ def inventory(root, identity):
     return {"quarkus-app/" + name: digest(path) for name, path in files.items()}
 
 
+def inventory_digest(hashes):
+    # Relative paths are ASCII and always use forward slashes, including on Windows.
+    rows = (f"{hashes[name]}  {name}\n" for name in sorted(hashes))
+    return hashlib.sha256("".join(rows).encode("ascii")).hexdigest()
+
+
 def verify_archive(archive, checksum, hashes, extraction=None):
     require(digest(archive) == checksum, "archive checksum mismatch")
     remaining = hashes.copy()
@@ -194,7 +202,7 @@ def package(root, output, identity, source):
         verify_archive(archive, checksum, hashes, extraction)
         manifest = dict(schemaVersion=1, serviceName=identity["serviceName"],
                         projectVersion=identity["projectVersion"], artifactType="jvm-fast-jar",
-                        fileName=archive.name, sha256=checksum, **source)
+                        fileName=archive.name, sha256=checksum, inventorySha256=inventory_digest(hashes), **source)
         (stage / (archive.name + ".sha256")).write_text(
             f"{checksum}  {archive.name}\n", encoding="ascii", newline="\n")
         (stage / (name + ".json")).write_text(

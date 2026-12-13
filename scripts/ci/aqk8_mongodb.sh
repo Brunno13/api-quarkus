@@ -52,7 +52,8 @@ case ${1:-} in
     umask 077
     work=$(mktemp -d /tmp/aqk-http.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
-    timeout --kill-after=10s 180s java -cp 'build/e2e-app/lib/boot/*:build/e2e-app/lib/main/*' \
+    # Never load harness dependencies from the extraction before its integrity check.
+    timeout --kill-after=10s 180s java -cp 'build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' \
       scripts/ci/AqkHttpE2e.java "$work"
     ;;
   test)

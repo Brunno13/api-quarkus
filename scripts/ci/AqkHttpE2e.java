@@ -47,6 +47,7 @@ class AqkHttpE2e {
     final Account admin = new Account("ADMIN");
     final Account user = new Account("USER");
     final String wrong = randomValue();
+    final List<String> issuedTokens = new java.util.ArrayList<>();
 
     AqkHttpE2e() throws Exception {
         var rsa = KeyPairGenerator.getInstance("RSA");
@@ -87,6 +88,30 @@ class AqkHttpE2e {
         return HexFormat.of().formatHex(md.digest());
     }
 
+    static String inventoryDigest(Path root) throws Exception {
+        var rows = new java.util.TreeMap<String, String>();
+        try (var paths = Files.walk(root)) {
+            for (var path : paths.toList()) {
+                check(!Files.isSymbolicLink(path));
+                String relative = root.relativize(path).toString().replace(java.io.File.separatorChar, '/');
+                if (Files.isDirectory(path)) {
+                    check(List.of("", "app", "lib", "lib/boot", "lib/main", "quarkus").contains(relative));
+                    continue;
+                }
+                check(Files.isRegularFile(path) && relative.matches("[A-Za-z0-9_./+-]+"));
+                rows.put("quarkus-app/" + relative, digest(path));
+            }
+        }
+        check(!rows.isEmpty());
+        var md = MessageDigest.getInstance("SHA-256");
+        rows.forEach((name, hash) -> md.update((hash + "  " + name + "\n").getBytes(US_ASCII)));
+        return HexFormat.of().formatHex(md.digest());
+    }
+
+    static void checkExtraction(ObjectNode manifest) throws Exception {
+        check(inventoryDigest(Path.of("build/e2e-app")).equals(manifest.path("inventorySha256").textValue()));
+    }
+
     static ObjectNode candidate(String run) throws Exception {
         var identity = JSON.readTree(Path.of("template/identity.json").toFile());
         String service = identity.required("serviceName").asText();
@@ -95,17 +120,21 @@ class AqkHttpE2e {
         Path dir = Path.of("build/artifacts");
         ObjectNode meta = (ObjectNode) JSON.readTree(dir.resolve(name + ".json").toFile());
         String sha = System.getenv("CI_COMMIT_SHA");
+        String reruns = System.getenv("CI_PIPELINE_RERUNS");
+        if (reruns == null || reruns.isEmpty()) reruns = "0";
         check(sha.matches("[a-f0-9]{40}") && sha.equals(meta.required("commitSha").textValue())
                 && "push".equals(System.getenv("CI_PIPELINE_EVENT")) && "main".equals(System.getenv("CI_COMMIT_BRANCH"))
                 && "push".equals(meta.path("event").textValue()) && meta.path("dirty").isBoolean()
                 && !meta.path("dirty").booleanValue() && meta.path("schemaVersion").asInt() == 1
                 && meta.path("pipelineNumber").isIntegralNumber() && run.equals(meta.path("pipelineNumber").asText())
+                && meta.path("pipelineReruns").isIntegralNumber() && reruns.equals(meta.path("pipelineReruns").asText())
                 && service.equals(meta.path("serviceName").textValue()) && version.equals(meta.path("projectVersion").textValue())
                 && "jvm-fast-jar".equals(meta.path("artifactType").textValue())
                 && (name + ".tar.gz").equals(meta.path("fileName").textValue()));
         String hash = digest(dir.resolve(name + ".tar.gz"));
         check(hash.equals(meta.path("sha256").textValue())
                 && Files.readString(dir.resolve(name + ".tar.gz.sha256")).equals(hash + "  " + name + ".tar.gz\n"));
+        checkExtraction(meta);
         return meta;
     }
 
@@ -252,6 +281,7 @@ class AqkHttpE2e {
                 && account.id().equals(claims.path("sub").textValue()) && account.email().equals(claims.path("upn").textValue())
                 && claims.path("groups").isArray() && single(claims.path("groups"), account.role())
                 && issued <= now && now - issued <= 30 && claims.path("exp").longValue() == issued + 900);
+        issuedTokens.add(jwt);
         return jwt;
     }
 
@@ -290,6 +320,7 @@ class AqkHttpE2e {
 
     void checkLog(String log) {
         check(!log.isBlank());
+        for (String jwt : issuedTokens) check(!log.contains(jwt));
         for (String forbidden : List.of(admin.password(), user.password(), wrong, admin.email(), user.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "passwordHash", "mongodb://", "Login processing failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
@@ -313,6 +344,7 @@ class AqkHttpE2e {
             seed(db, run);
             phase = "launch";
             Path log = tmp.resolve("api.log");
+            checkExtraction(manifest);
             Process api = start(tmp, log, database);
             try {
                 exercise(api, manifest.path("serviceName").asText());
@@ -331,20 +363,36 @@ class AqkHttpE2e {
         phase = "evidence";
         check(manifest.equals(candidate(run)));
         Files.writeString(RESULT, manifest.put("httpE2e", "passed").toString() + "\n", StandardOpenOption.CREATE_NEW);
-        System.out.println("AQK8_HTTP_E2E=PASS SHA256=" + manifest.path("sha256").asText());
+        System.out.println("AQK8_HTTP_E2E=PASS SHA256=" + manifest.path("sha256").asText()
+                + " EVIDENCE_SHA256=" + digest(RESULT));
     }
 
-    void selfTest() {
+    void selfTest() throws Exception {
         check(single(JSON.valueToTree(List.of(AUDIENCE)), AUDIENCE));
         check(!single(JSON.valueToTree(List.of(AUDIENCE, "extra")), AUDIENCE));
+        String synthetic = randomValue() + "." + randomValue() + "." + randomValue();
+        issuedTokens.add(synthetic);
         checkLog("clean");
-        for (String sensitive : List.of(hmac, admin.password(), user.email(), "Bearer ", "PRIVATE KEY")) {
+        for (String sensitive : List.of(hmac, admin.password(), user.email(), "Bearer ", "PRIVATE KEY", synthetic)) {
             try {
                 checkLog("prefix " + sensitive);
             } catch (IllegalStateException expected) {
                 continue;
             }
             throw new IllegalStateException();
+        }
+        Path tmp = Files.createTempDirectory("aqk-inventory-");
+        Path file = tmp.resolve("quarkus-run.jar");
+        try {
+            Files.writeString(file, "original");
+            String original = inventoryDigest(tmp);
+            Files.writeString(file, "altered");
+            check(!inventoryDigest(tmp).equals(original));
+            Files.writeString(file, "original");
+            check(inventoryDigest(tmp).equals(original));
+        } finally {
+            Files.deleteIfExists(file);
+            Files.delete(tmp);
         }
         System.out.println("AQK8_HTTP_SELFTEST=PASS");
     }
