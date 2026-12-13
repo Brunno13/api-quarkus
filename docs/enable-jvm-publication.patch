@@ -1,0 +1,54 @@
+--- a/.woodpecker/security-wake-x86.yml
++++ b/.woodpecker/security-wake-x86.yml
+@@ -15,2 +15,4 @@
+     branch: main
++  - event: tag
++    ref: refs/tags/v*
+
+--- a/.woodpecker/build-jvm.yml
++++ b/.woodpecker/build-jvm.yml
+@@ -1,2 +1,2 @@
+-# Validate candidates and publication policy offline. See docs/jvm-publication.md for opt-in delivery.
++# Retention and promotion through isolated, immutable plugins.
+ labels:
+@@ -13,2 +13,4 @@
+     branch: main
++  - event: tag
++    ref: refs/tags/v*
+
+@@ -33,2 +35,5 @@
+   - name: build-fast-jar
++    when:
++      - event: [pull_request, push]
++        branch: main
+     image: eclipse-temurin:21-jdk
+@@ -45,2 +50,5 @@
+   - name: verify-and-package
++    when:
++      - event: [pull_request, push]
++        branch: main
+     image: python:3.13-bookworm
+@@ -69 +77,23 @@
+       - bash scripts/ci/aqk8_mongodb.sh http-e2e
++
++  - name: retain-candidate
++    image: registry.invalid/ci/aqk-retain:replace-with-immutable-version
++    pull: false
++    when:
++      - event: push
++        branch: main
++    settings:
++      retain_write:
++        from_secret: aqk_retention_only
++
++  - name: promote-release
++    image: registry.invalid/ci/aqk-promote:replace-with-immutable-version
++    pull: false
++    when:
++      - event: tag
++        ref: refs/tags/v*
++    settings:
++      release_write:
++        from_secret: aqk_release_only
++      protection_read:
++        from_secret: aqk_tag_policy_read

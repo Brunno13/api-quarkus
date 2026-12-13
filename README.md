@@ -654,7 +654,7 @@ The packager writes three files to a fresh `build/artifacts/` directory.
 | --- | --- |
 | `<serviceName>-<projectVersion>-jvm.tar.gz` | Validated application, launcher, dependencies and Quarkus runtime files under `quarkus-app/` |
 | `<archive>.sha256` | SHA-256 and the archive's base name |
-| `<serviceName>-<projectVersion>-jvm.json` | Schema version, service, project version, artifact type (`jvm-fast-jar`), file name, digest, Git SHA, event, pipeline number and working tree state |
+| `<serviceName>-<projectVersion>-jvm.json` | Schema version, service, project version, artifact type (`jvm-fast-jar`), file name, archive and inventory digests, Git SHA, event, pipeline number, retry count and working tree state |
 
 CI requires the checked-out commit to match the pipeline SHA and the working tree
 to be clean. Local builds record `event=local`, a null pipeline number and the
@@ -672,7 +672,9 @@ Only a push to `main` runs the HTTP test in [build-jvm](.woodpecker/build-jvm.ym
 The packager keeps its verified extraction in `build/e2e-app/` for that event.
 The Java 21 step starts that copy in the `prod` profile on container loopback.
 It checks the archive digest and the manifest against the project identity, Git
-revision and pipeline number before setup and again before recording success.
+revision, pipeline number and retry count before setup and again before recording success.
+It recomputes the complete extraction inventory before launch and before reporting
+success. Both login tokens must be absent from the child log, even without a prefix.
 Pull requests run packaging tests and an offline harness self-test only.
 
 Use an isolated workflow network and workspace. The MongoDB service belongs to
@@ -696,6 +698,14 @@ No package is uploaded. Before promoting a candidate, verify the trusted push
 results and the digest of the exact tested archive. A rebuilt archive may differ.
 For a failed run, use the reported phase to diagnose the problem and retry in a
 fresh workspace with a new disposable service. Never print the child process log.
+
+### JVM package promotion
+
+The [publication guide](docs/jvm-publication.md) covers isolated candidate
+retention, protected release tags, exact producer verification and recovery.
+The checked-in workflow runs offline policy tests with no package credentials.
+Registry writes require separate activation after verifying the installation.
+Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---
 
