@@ -441,16 +441,36 @@ The tagged `MongoLoginAttemptRateLimiterIntegrationTest` suite covers fixed-wind
 
 The first-ADMIN suites include **nine integration tests** covering reservation, partial writes, authentication and [offline recovery](docs/first-admin-recovery.md#disposable-rehearsal). The credential repository adds four tests for creation, UUID lookup, BCrypt hash preservation and duplicate-key rejection (`11000`). The user repository adds five tests. Migration `V002__user_credentials.js` and its destructive test harness `db/tests/test_v002.sh` were validated against MongoDB 8.0.32 using isolated disposable databases.
 
-The dedicated `mongoIntegrationTest` task was **validated against an isolated MongoDB 8.0 instance** (**5 JUnit tests, 0 failures, 0 errors, 0 skipped**). Coverage includes user creation and retrieval, missing UUID/e-mail lookups returning `null`, normalized e-mail persistence and BSON `_id`, duplicate e-mails rejected by the unique MongoDB index (`11000`), and duplicates after case/whitespace normalization. Tests clean up only the documents they create. Database names must start with `api_quarkus_it_`; use restricted credentials and an isolated environment.
+Run `mongoIntegrationTest` only on an **isolated, disposable MongoDB instance**.
+The repository suites use `MONGODB_DATABASE`. Bootstrap and rate-limit suites create and drop
+their own databases on the same server. The `api_quarkus_it_` prefix alone cannot isolate a shared server.
+The following example assumes a fresh MongoDB 8.0 instance on loopback and `mongosh` on the host.
 
 ```bash
-# Run against a dedicated database with migration V001 already applied.
 export MONGODB_URI='mongodb://localhost:27017'
 export MONGODB_DATABASE='api_quarkus_it_users'
-./gradlew mongoIntegrationTest --console=plain
+mongosh --norc --nodb --quiet --file db/migrations/V001__users_email_unique.js &&
+  mongosh --norc --nodb --quiet --file db/migrations/V002__user_credentials.js &&
+  bash ./gradlew mongoIntegrationTest --no-build-cache --console=plain
 ```
 
 User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/migrations/V001__users_email_unique.js` creates a unique `ux_users_email` index on the `users` collection and records its application in `schema_migrations`. The migration and its explicit destructive-test harness (`db/tests/test_v001.sh`) were validated with idempotency and negative cases. **Never run the destructive test harness on production data.**
+
+The [MongoDB workflow](.woodpecker/integration-mongodb.yml) targets pull requests to
+`main` and pushes to `main` after the build runner wakes up. It uses a separate service
+per workflow, with no host port, shared data directory or publishing credentials.
+Forks must provision the referenced Linux AMD64 images on their Docker runner and
+provide an isolated workflow network. The service stores data in its container layer.
+Woodpecker owns service teardown, including on failure and cancellation.
+
+The preparation step checks readiness, the pipeline-specific data path and the absence
+of application databases before applying V001 and V002 twice. The Java 21 step runs
+the integration task from a clean build and validates fresh JUnit XML. The baseline
+is five suites and 27 tests. Each suite must meet its own minimum with no failures,
+errors or skips. Update the suite inventory and fixtures together when coverage changes.
+Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
+without a database. The integration workflow is separate from `check`, HTTP E2E and
+the seven inputs to `quality-summary`. Verify its live status before requiring it in branch protection.
 
 ### Coverage & Quality Gates
 
@@ -591,6 +611,8 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-gitleaks
        ├── security-opengrep
        ├── security-trivy
+       ├── integration-mongodb (separate workflow, pending required-check validation)
+       ├── build-jvm (separate workflow, pending required-check validation)
        └── quality-summary  (requires 7/7 SUCCESS)
        │
        ▼
@@ -598,6 +620,42 @@ Gitea required checks / merge review
 ```
 
 The production release path is **not** yet automated. Target-platform OCI image publication, a fresh ARM64 Native Image build with the newest authentication features, native x86-64 compilation, deployment and runtime smoke tests remain future work. Compilation and scanning belong on build runners, not runtime nodes. The existing ARM64 Dockerfile and earlier JVM-free Native Image runtime smoke tests remain independently validated foundation milestones; they do not mean the current application is production-deployed.
+
+### JVM build candidates
+
+[build-jvm](.woodpecker/build-jvm.yml) runs on pull requests to `main` and pushes
+to `main`. It checks the fork identity, builds the API with Java 21 and validates
+the fast-jar using Python's standard library. It has no publishing step. Keep
+the complete `quarkus-app/` tree together when moving or extracting the archive.
+
+To produce a local candidate, run these commands from the checkout with Git,
+Java 21, Bash and Python 3.11 or newer. The clean build removes prior outputs.
+
+```bash
+bash ./gradlew -p tools/template-identity checkIdentity
+bash ./gradlew clean quarkusBuild --no-build-cache -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
+python3 -B scripts/ci/test_aqk8_jvm.py
+python3 -B scripts/ci/aqk8_jvm.py --local
+(cd build/artifacts && sha256sum -c *.sha256)
+```
+
+The packager writes three files to a fresh `build/artifacts/` directory.
+
+| File | Contents |
+| --- | --- |
+| `<serviceName>-<projectVersion>-jvm.tar.gz` | Validated application, launcher, dependencies and Quarkus runtime files under `quarkus-app/` |
+| `<archive>.sha256` | SHA-256 and the archive's base name |
+| `<serviceName>-<projectVersion>-jvm.json` | Schema version, service, project version, artifact type (`jvm-fast-jar`), file name, digest, Git SHA, event, pipeline number and working tree state |
+
+CI requires the checked-out commit to match the pipeline SHA and the working tree
+to be clean. Local builds record `event=local`, a null pipeline number and the
+actual working tree state. Neither form attests to an HTTP test or a release.
+The verifier checks the dependency inventory, the launcher's boot classpath and
+the Quarkus application index. It rejects unexpected files and the administrative
+entrypoint, then extracts the archive into a new temporary directory and compares
+each file with the original. Review these checks when upgrading Quarkus or adding
+application resources. Keep credentials, local configuration and reports outside
+the distribution. Never package the separate `build/bootstrap-admin/` output.
 
 ---
 
