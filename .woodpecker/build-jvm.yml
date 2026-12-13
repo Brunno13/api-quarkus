@@ -1,0 +1,32 @@
+# Validate candidates only. No registry access or deployment credentials.
+labels:
+  platform: linux/amd64
+  role: build-linux
+
+depends_on:
+  - security-wake-x86
+
+when:
+  - event: pull_request
+    branch: main
+  - event: push
+    branch: main
+
+steps:
+  - name: build-fast-jar
+    image: eclipse-temurin:21-jdk
+    pull: false
+    commands:
+      - |
+        bash ./gradlew -p tools/template-identity checkIdentity \
+          --no-daemon --console=plain --no-parallel --max-workers=1 \
+          '-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:-HeapDumpOnOutOfMemoryError' \
+          -Pkotlin.compiler.execution.strategy=in-process
+      - bash ./gradlew clean quarkusBuild --no-build-cache --no-daemon --console=plain --max-workers=2 -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
+
+  - name: verify-and-package
+    image: python:3.13-bookworm
+    pull: false
+    commands:
+      - python3 -B scripts/ci/test_aqk8_jvm.py
+      - python3 -B scripts/ci/aqk8_jvm.py
