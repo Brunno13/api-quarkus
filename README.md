@@ -697,7 +697,9 @@ login errors, cache headers and rate limiting with `Retry-After`.
 An unsuccessful test fails `build-jvm` and therefore `quality-summary`. A successful
 run writes `build/e2e-result.json` alongside the artifacts directory, with the
 candidate metadata and `httpE2e` set to `passed`. This file is workspace evidence.
-No package is uploaded. Before promoting a candidate, verify the trusted push
+The retention step uploads the tested archive, checksum and HTTP evidence on
+protected main pushes when the publisher installation is configured. Before
+promoting a candidate, verify the trusted push
 results and the digest of the exact tested archive. A rebuilt archive may differ.
 For a failed run, use the reported phase to diagnose the problem and retry in a
 fresh workspace with a new disposable service. Never print the child process log.
@@ -706,8 +708,10 @@ fresh workspace with a new disposable service. Never print the child process log
 
 The [publication guide](docs/jvm-publication.md) covers isolated candidate
 retention, protected release tags, exact producer verification and recovery.
-The checked-in workflow runs offline policy tests with no package credentials.
-Registry writes require separate activation after verifying the installation.
+Pull requests run offline policy tests with no package credentials. Candidate
+retention requires an administrator-installed publisher and package-writing
+secret. Stable promotion is disabled. See the guide for the current
+administrative-trust model, its limits and fork configuration.
 Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---

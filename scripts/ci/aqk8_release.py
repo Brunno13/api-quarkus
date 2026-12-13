@@ -201,8 +201,24 @@ class Publisher:
 
     def step_log(self, run, step):
         rows = self.woodpecker(f"/logs/{run['number']}/{step['id']}")
-        require(all(row["step_id"] == step["id"] for row in rows), "wrong log source")
-        return "\n".join(base64.b64decode(row["data"], validate=True).decode("utf-8") for row in rows)
+        require(isinstance(rows, list) and rows, "missing step logs")
+        lines = []
+        for row in rows:
+            require(isinstance(row, dict) and row.get("step_id") == step["id"], "wrong log source")
+            kind = row.get("type")
+            require(type(kind) is int and kind in (0, 1, 2, 3, 4), "unknown log record type")
+            # Woodpecker 3.15: stdout/stderr are text; exit-code, metadata and
+            # progress are control records and cannot supply evidence markers.
+            if kind not in (0, 1):
+                continue
+            data = row.get("data")
+            # A nil Go byte slice is serialized as null; it contains no text.
+            require("data" in row and (data is None or isinstance(data, str)), "invalid log data")
+            try:
+                lines.append(base64.b64decode(data or "", validate=True).decode("utf-8"))
+            except (ValueError, UnicodeError):
+                raise Refused("invalid encoded log text") from None
+        return "\n".join(lines)
 
     def proof(self, run, archive):
         build = one(run["workflows"], "build-jvm", run["status"])

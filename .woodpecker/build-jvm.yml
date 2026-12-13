@@ -1,4 +1,4 @@
-# Validate candidates and publication policy offline. See docs/jvm-publication.md for opt-in delivery.
+# Validate candidates and retain tested main builds. See docs/jvm-publication.md.
 labels:
   platform: linux/amd64
   role: build-linux
@@ -67,3 +67,13 @@ steps:
         branch: main
     commands:
       - bash scripts/ci/aqk8_mongodb.sh http-e2e
+
+  - name: retain-candidate
+    image: aqk-jvm-publisher:a1497ce
+    pull: false
+    when:
+      - event: push
+        branch: main
+    settings:
+      retain_write:
+        from_secret: gitea_registry_token
