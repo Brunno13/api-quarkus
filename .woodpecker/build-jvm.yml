@@ -29,4 +29,5 @@ steps:
     pull: false
     commands:
       - python3 -B scripts/ci/test_aqk8_jvm.py
+      - printf 'fixture' > build/quarkus-app/unexpected.txt
       - python3 -B scripts/ci/aqk8_jvm.py
