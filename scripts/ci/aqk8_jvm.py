@@ -154,10 +154,10 @@ def inventory(root, identity):
     return {"quarkus-app/" + name: digest(path) for name, path in files.items()}
 
 
-def verify_archive(archive, checksum, hashes):
+def verify_archive(archive, checksum, hashes, extraction=None):
     require(digest(archive) == checksum, "archive checksum mismatch")
     remaining = hashes.copy()
-    with tempfile.TemporaryDirectory() as tmp, tarfile.open(archive, "r:gz") as bundle:
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp, tarfile.open(archive, "r:gz") as bundle:
         for member in bundle:
             # Only extract previously validated regular files, once each.
             require(member.isfile() and member.name in remaining, "unexpected archive member")
@@ -166,7 +166,10 @@ def verify_archive(archive, checksum, hashes):
             with bundle.extractfile(member) as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
             require(digest(target) == remaining.pop(member.name), "extracted file mismatch")
-    require(not remaining, "incomplete archive")
+        require(not remaining, "incomplete archive")
+        if extraction is not None:
+            require(not extraction.exists() and not extraction.is_symlink(), "E2E directory already exists")
+            (Path(tmp) / "quarkus-app").rename(extraction)
 
 
 def package(root, output, identity, source):
@@ -186,7 +189,9 @@ def package(root, output, identity, source):
                 with path.open("rb") as src:
                     bundle.addfile(info, src)
         checksum = digest(archive)
-        verify_archive(archive, checksum, hashes)
+        # Keep the verified extraction for the main push only, outside the candidate.
+        extraction = output.parent / "e2e-app" if source["event"] == "push" else None
+        verify_archive(archive, checksum, hashes, extraction)
         manifest = dict(schemaVersion=1, serviceName=identity["serviceName"],
                         projectVersion=identity["projectVersion"], artifactType="jvm-fast-jar",
                         fileName=archive.name, sha256=checksum, **source)

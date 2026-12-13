@@ -24,6 +24,7 @@ class JvmPackageTest(unittest.TestCase):
 
     def test_round_trip_and_corruption(self):
         manifest = jvm.package(jvm.APP, self.output, self.identity, self.source)
+        self.assertFalse((self.work / "e2e-app").exists())
         self.assertEqual(json.loads(next(self.output.glob("*.json")).read_bytes()), manifest)
         archive = self.output / manifest["fileName"]
         checksum = jvm.digest(archive)
@@ -39,6 +40,19 @@ class JvmPackageTest(unittest.TestCase):
             out.write(b"changed")
         with self.assertRaisesRegex(jvm.InvalidCandidate, "checksum"):
             jvm.verify_archive(archive, checksum, {})
+
+    def test_push_keeps_verified_extraction_only_after_success(self):
+        extracted = self.work / "e2e-app"
+        manifest = jvm.package(jvm.APP, self.output, self.identity, {**self.source, "event": "push"})
+        self.assertEqual(jvm.inventory(extracted, self.identity), jvm.inventory(jvm.APP, self.identity))
+        self.assertEqual(len(list(self.output.iterdir())), 3)
+        archive = self.output / manifest["fileName"]
+        with self.assertRaisesRegex(jvm.InvalidCandidate, "already exists"):
+            jvm.verify_archive(archive, manifest["sha256"], jvm.inventory(jvm.APP, self.identity), extracted)
+        bad = self.work / "partial"
+        with self.assertRaisesRegex(jvm.InvalidCandidate, "unexpected archive member"):
+            jvm.verify_archive(archive, manifest["sha256"], {}, bad)
+        self.assertFalse(bad.exists())
 
     def test_drift_and_unexpected_files(self):
         for key in ("serviceName", "projectVersion"):
