@@ -1,4 +1,4 @@
-# Validate candidates only. No registry access or deployment credentials.
+# Validate candidates and publication policy offline. See docs/jvm-publication.md for opt-in delivery.
 labels:
   platform: linux/amd64
   role: build-linux
@@ -47,6 +47,7 @@ steps:
     pull: false
     commands:
       - python3 -B scripts/ci/test_aqk8_jvm.py
+      - python3 -B scripts/ci/test_aqk8_release.py
       - python3 -B scripts/ci/aqk8_jvm.py
 
   - name: prepare-http-e2e
