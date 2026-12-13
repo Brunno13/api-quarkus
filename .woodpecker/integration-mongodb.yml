@@ -1,0 +1,41 @@
+# Disposable, workflow-local MongoDB. No host ports, shared storage or publishing credentials.
+labels:
+  platform: linux/amd64
+  role: build-linux
+
+depends_on:
+  - security-wake-x86
+
+when:
+  - event: pull_request
+    branch: main
+  - event: push
+    branch: main
+
+services:
+  - name: aqk-mongo
+    image: mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c
+    pull: false
+    environment:
+      GLIBC_TUNABLES: glibc.pthread.rseq=1
+    # Keep data in the container's writable layer, outside the image's default volumes.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -d -m 700 -o mongodb -g mongodb /tmp/aqk-it-${CI_PIPELINE_NUMBER}
+        exec gosu mongodb mongod --bind_ip_all --dbpath /tmp/aqk-it-${CI_PIPELINE_NUMBER} --logpath /tmp/aqk-it.log
+
+steps:
+  - name: prepare-mongodb
+    image: mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c
+    pull: false
+    commands:
+      - bash scripts/ci/aqk8_mongodb.sh prepare
+
+  - name: mongodb-tests
+    image: eclipse-temurin:21-jdk
+    pull: false
+    commands:
+      - bash scripts/ci/aqk8_mongodb_selftest.sh
+      - bash scripts/ci/aqk8_mongodb.sh test

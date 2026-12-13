@@ -122,10 +122,11 @@ unchanged. Review these settings before enabling Woodpecker on a new repository.
    The CI script uses a 2 GiB Gradle heap, 1 GiB maximum metaspace, one worker
    and in-process Kotlin compilation for the tool. Keep `--apply` local
    and review its diff before committing.
-4. On a test pull request, verify that the seven entries in `GATES` and the
-   [summary workflow](../../.woodpecker/quality-summary.yml) agree. Require
-   all eight PR contexts in branch protection. Confirm that a missing or
-   failed check blocks the summary. Verify PR and push statuses separately
+4. On a test pull request, verify that the nine entries in `GATES` and the
+   [summary workflow](../../.woodpecker/quality-summary.yml) agree, including
+   `integration-mongodb` and `build-jvm`. Confirm that missing, pending or
+   failed inputs prevent a passing summary. After validation, require all ten
+   PR contexts in branch protection. Verify PR and push statuses separately
    against the fork's repository, event and exact commit SHA.
 
 ## Dependency locking and security scope

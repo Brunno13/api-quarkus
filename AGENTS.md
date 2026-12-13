@@ -9,9 +9,18 @@ poder escolher sua identidade, banco, chaves e infraestrutura de entrega.
   exemplos públicos, os identificadores e as mensagens de commit em inglês.
 - Comece com uma inspeção de leitura. Confira `git status -sb`, `git log -1`, o
   README e os arquivos e testes da funcionalidade. Preserve alterações locais.
+- No Gitea de origem autorizado, consulte a Wiki do projeto antes de planejar:
+  `Home`, `Base-de-Conhecimento` e `Metodologia-de-Desenvolvimento`. Use a cópia
+  local sincronizada ou os endpoints `/api/v1/repos/{owner}/{repo}/wiki/pages`
+  e `/api/v1/repos/{owner}/{repo}/wiki/page/{pageName}` (conteúdo `content_base64`).
+  A Wiki é a fonte oficial
+  da documentação operacional privada; não copie seu conteúdo para este repositório.
+  Em forks sem Wiki, use a documentação equivalente indicada pelo responsável.
+  Se a fonte esperada estiver inacessível, informe o bloqueio; não presuma seu conteúdo.
 - Confira o checkpoint mais recente disponível. Diferencie decisões vigentes de
   propostas históricas. Se houver divergência, descreva o comportamento observado
-  no código.
+  no código, na issue e na CI. A Wiki complementa estas instruções, sem ampliar
+  a autorização de escrita.
 - Execute a etapa combinada em mudanças pequenas. Discuta decisões de arquitetura,
   novas dependências relevantes e mudanças de contrato antes de implementá-las.
   Siga as decisões já aprovadas sem pedir a mesma confirmação novamente.
@@ -23,7 +32,9 @@ poder escolher sua identidade, banco, chaves e infraestrutura de entrega.
 ### Planejamento
 
 1. Leia a issue e seus comentários pela API do Gitea local antes de planejar a
-   implementação. Identifique o servidor e o repositório por `git remote get-url origin`.
+   implementação. Identifique o repositório por `git remote get-url origin` e
+   confirme a origem HTTPS da API na metodologia autorizada (a porta SSH não é
+   a porta da API).
    Consulte `GET /api/v1/repos/{owner}/{repo}/issues/{index}` e o respectivo
    endpoint `/comments`. Se o número for desconhecido, localize a fase pelo
    título na lista de issues do repositório.
@@ -142,6 +153,27 @@ exemplos, confira nomes, valores, comandos e o diff contra as fontes do projeto.
   limpeza, preserve evidências sem segredos. Distinga falhas do produto,
   do script e do ambiente. Identifique os cenários que ficaram sem execução.
 
+## Identidade técnica e credenciais
+
+- Use a identidade de desenvolvimento delegada, sem administração, conforme a
+  metodologia privada. Prefira Git por SSH com chave própria por dispositivo e
+  REST com PAT técnico de escopo mínimo no armazenamento seguro do sistema.
+  Confirme o servidor, repositório, identidade autenticada e permissões antes de
+  escrever. Use o procedimento homologado na Wiki; não registre o PAT em texto.
+- Acesso persistente não é autorização irrestrita. Nunca use credenciais pessoais
+  administrativas, de publicação ou de outros agentes. Se a identidade técnica
+  estiver indisponível, interrompa a operação autenticada e solicite ao responsável
+  o procedimento supervisionado previsto na Wiki, sem expor nem persistir segredos.
+  Não altere remotos ou proteções sem autorização.
+- Acesso SSH e sudo a executores ou hosts privados exige autorização específica e
+  autenticação interativa mascarada, sem salvar senhas em arquivos, logs, histórico
+  ou transcrições. Não automatize nem reutilize essas credenciais.
+- A conta técnica pode implementar, testar, publicar branches e criar/atualizar
+  issues e PRs dentro do escopo autorizado. Aprovação obrigatória, merge, regras
+  da branch protegida e tags/releases são decisões humanas. Uma revisão técnica
+  de terceiros não substitui a aprovação humana. Nunca aprove a própria PR ou
+  tente contornar proteções, checks ou restrições de credenciais.
+
 ## Git e homologação
 
 - Preserve o histórico e a proteção da `main`. Referencie a chave do Kaneo
@@ -155,7 +187,10 @@ exemplos, confira nomes, valores, comandos e o diff contra as fontes do projeto.
 - Antes do merge, inclua uma revisão independente do diff e dos contratos de
   segurança, mesmo com todos os checks aprovados. Ao preparar ou atualizar o
   PR, relacione os achados às correções e aos testes correspondentes.
-  Mantenha a decisão de aprovação com o responsável.
+  Mantenha a decisão de aprovação com o responsável. Verifique os checks reais
+  do Woodpecker por SHA, evento e execução, não apenas os status do Gitea.
+  Após novo push, revise o novo SHA; não reutilize uma
+  aprovação obsoleta.
 - Vincule cada evidência ao SHA testado. Após novo push, confira o HEAD e a
   base do PR no Gitea e os checks obrigatórios do novo SHA no Woodpecker.
   Identifique os resultados reaproveitados de revisões anteriores. Depois do
@@ -163,4 +198,6 @@ exemplos, confira nomes, valores, comandos e o diff contra as fontes do projeto.
 - Ao entregar, resuma as alterações, as verificações executadas, as limitações
   e o próximo passo. Deixe a homologação com o responsável. Ao registrar um
   checkpoint, identifique a revisão e diferencie evidências locais, resultados
-  da CI e confirmações do responsável.
+  da CI e confirmações do responsável. Atualize a Wiki privada somente quando
+  autorizado, preservando seu histórico e confirmando os bytes publicados.
+  Mantenha a cópia de continuidade indicada pelo responsável sincronizada.

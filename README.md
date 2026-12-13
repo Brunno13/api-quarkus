@@ -4,7 +4,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 > **Current stage (December 2026):** Foundation validated on **Gradle 9.8.1**, **Quarkus 3.40.1 LTS**, **Kotlin 2.4.10**, and **Java 21**. The ADMIN-protected users API, BCrypt (cost 12), MongoDB repositories, migrations V001/V002, and one-time first-ADMIN bootstrap are implemented. Production `POST /auth/login` verifies persisted credentials, issues RS256 Bearer tokens, and now enforces **MongoDB-backed fixed-window rate limiting** by normalized identity and network origin (`429` with `Retry-After`); the `dev`/`test` mock remains separate. The phase 2.14 baseline passed **150 standard tests** and **seven dedicated MongoDB bootstrap integration tests**. On **2026-11-16**, the phase 2.15 `clean check` and `quarkusBuild` passed, as did separate private-network HTTP E2E tests for login, JWT/RBAC, `401`/`429`, HMAC/TTL counters and audited deletion of both disposable databases. The latest rate-limit MongoDB JUnit integration suite is separate from the default `check`. The older ARM64 Native Image smoke tests remain valid for the foundation, but Native Image has **not** been rebuilt with the latest authentication features. Automated key provisioning and rotation, recovery/refresh/revocation, and production deployment remain pending.
 >
-> **AQK-16 quality milestone (2026-11-24):** The self-hosted Woodpecker pull-request pipeline now enforces **eight required checks** (seven independent workflows plus a consolidated result): Spotless/ktlint, Detekt, ArchUnit, PMD CPD, JaCoCo coverage, Gitleaks, OpenGrep, and Trivy. The restored branch at `223eccc` passed all eight checks after controlled positive/negative/positive regression tests. These are **PR quality and security checks**, not an automated Native Image release or deployment pipeline.
+> **AQK-8 CI update:** Woodpecker reports nine individual workflows and a consolidated result on pull requests to `main` and pushes to `main`. The [quality summary](#coverage--quality-gates) now includes disposable MongoDB integration tests and JVM candidate verification. Branch protection is configured separately in Gitea.
 
 ---
 
@@ -441,22 +441,47 @@ The tagged `MongoLoginAttemptRateLimiterIntegrationTest` suite covers fixed-wind
 
 The first-ADMIN suites include **nine integration tests** covering reservation, partial writes, authentication and [offline recovery](docs/first-admin-recovery.md#disposable-rehearsal). The credential repository adds four tests for creation, UUID lookup, BCrypt hash preservation and duplicate-key rejection (`11000`). The user repository adds five tests. Migration `V002__user_credentials.js` and its destructive test harness `db/tests/test_v002.sh` were validated against MongoDB 8.0.32 using isolated disposable databases.
 
-The dedicated `mongoIntegrationTest` task was **validated against an isolated MongoDB 8.0 instance** (**5 JUnit tests, 0 failures, 0 errors, 0 skipped**). Coverage includes user creation and retrieval, missing UUID/e-mail lookups returning `null`, normalized e-mail persistence and BSON `_id`, duplicate e-mails rejected by the unique MongoDB index (`11000`), and duplicates after case/whitespace normalization. Tests clean up only the documents they create. Database names must start with `api_quarkus_it_`; use restricted credentials and an isolated environment.
+Run `mongoIntegrationTest` only on an **isolated, disposable MongoDB instance**.
+The repository suites use `MONGODB_DATABASE`. Bootstrap and rate-limit suites create and drop
+their own databases on the same server. The `api_quarkus_it_` prefix alone cannot isolate a shared server.
+The following example assumes a fresh MongoDB 8.0 instance on loopback and `mongosh` on the host.
 
 ```bash
-# Run against a dedicated database with migration V001 already applied.
 export MONGODB_URI='mongodb://localhost:27017'
 export MONGODB_DATABASE='api_quarkus_it_users'
-./gradlew mongoIntegrationTest --console=plain
+mongosh --norc --nodb --quiet --file db/migrations/V001__users_email_unique.js &&
+  mongosh --norc --nodb --quiet --file db/migrations/V002__user_credentials.js &&
+  bash ./gradlew mongoIntegrationTest --no-build-cache --console=plain
 ```
 
 User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/migrations/V001__users_email_unique.js` creates a unique `ux_users_email` index on the `users` collection and records its application in `schema_migrations`. The migration and its explicit destructive-test harness (`db/tests/test_v001.sh`) were validated with idempotency and negative cases. **Never run the destructive test harness on production data.**
 
+The [MongoDB workflow](.woodpecker/integration-mongodb.yml) targets pull requests to
+`main` and pushes to `main` after the build runner wakes up. It uses a separate service
+per workflow, with no host port, shared data directory or publishing credentials.
+Forks must provision the referenced Linux AMD64 images on their Docker runner and
+provide an isolated workflow network. The service stores data in its container layer.
+Woodpecker owns service teardown, including on failure and cancellation.
+
+The preparation step checks readiness, the pipeline-specific data path and the absence
+of application databases before applying V001 and V002 twice. The Java 21 step runs
+the integration task from a clean build and validates fresh JUnit XML. The baseline
+is five suites and 27 tests. Each suite must meet its own minimum with no failures,
+errors or skips. Update the suite inventory and fixtures together when coverage changes.
+Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
+without a database. The integration workflow runs separately from `check` and HTTP E2E.
+Its result is required by `quality-summary`.
+
 ### Coverage & Quality Gates
 
-**AQK-16 status (2026-11-24): implemented and enforced on pull requests.** The self-hosted Woodpecker CI exposes **seven independent required contexts**, plus `quality-summary`, which checks their completion and fails if any is unsuccessful. The restored commit `223eccc` passed all **8/8 required contexts**; the negative tests were intentionally committed and reverted to verify that regressions are blocked without leaving test fixtures in production code.
+**AQK-8:** The [summary workflow](.woodpecker/quality-summary.yml) waits for nine
+workflows and runs on both success and failure. It reads the latest Gitea status
+for each input on the same commit and event. Missing or pending statuses are
+retried for a bounded time. Only nine successes produce a passing summary.
+The summary itself is the tenth context. Verify all ten PR contexts on the fork
+before requiring them individually in branch protection.
 
-| Required PR workflow | Enforced responsibility |
+| Workflow | Responsibility |
 |---|---|
 | `security-wake-x86` | Build-runner availability prerequisite for the self-hosted CI. |
 | `quality-detekt` | **Spotless 8.10.4 / ktlint 1.8.0** formatting, **Detekt** static analysis, and **PMD CPD 7.29.0** Kotlin duplication gate for the API; Spotless and Detekt for the identity tool. |
@@ -465,9 +490,12 @@ User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/
 | `security-gitleaks` | Secret detection, including repository-history inspection and reviewed existing findings policy. |
 | `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
 | `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
-| `quality-summary` | Consolidates the seven individual statuses; **all seven must be `SUCCESS`**. |
+| `integration-mongodb` | Disposable MongoDB, migration checks and integration test reports. |
+| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also require the isolated HTTP E2E. |
+| `quality-summary` | Requires **9/9** successful inputs. A passing run reports `CHECKS=9`, `PASSED=9`, `FAILED_OR_NOT_SUCCESSFUL=0` and `AQK_5_CONSOLIDATED_GATE=PASS`. |
 
-The consolidated output for the restored branch was `CHECKS=7`, `PASSED=7`, `FAILED_OR_NOT_SUCCESSFUL=0`, `AQK_5_CONSOLIDATED_GATE=PASS`. No additional required PR check was introduced for AQK-16: Spotless and CPD run inside the existing `quality-detekt` workflow, and ArchUnit runs inside the existing test workflows.
+Run `python3 -B scripts/ci/test_aqk8_summary.py` from the repository root to check
+the dependency list, event isolation, retries and failure handling offline.
 
 #### Local quality commands
 
@@ -577,7 +605,8 @@ The packaged ARM64 image started in a minimal UBI Micro container and returned `
 
 ## ⚙️ CI/CD & Containerization
 
-**PR quality and security CI is operational.** The self-hosted Woodpecker workflows in `.woodpecker/` run independent checks on the build infrastructure and publish required status contexts back to Gitea. The `quality-summary` workflow consolidates the seven individual results and blocks a pull request when any is unsuccessful. The most recent AQK-16 restoration was validated with **8/8 required checks successful**.
+Woodpecker publishes the nine individual results and `quality-summary` to Gitea.
+Keep the summary required while validating the two new individual checks.
 
 ```text
 Gitea pull request
@@ -591,13 +620,95 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-gitleaks
        ├── security-opengrep
        ├── security-trivy
-       └── quality-summary  (requires 7/7 SUCCESS)
+       ├── integration-mongodb
+       ├── build-jvm (includes HTTP E2E on main pushes)
+       └── quality-summary  (requires 9/9 SUCCESS)
        │
        ▼
 Gitea required checks / merge review
 ```
 
 The production release path is **not** yet automated. Target-platform OCI image publication, a fresh ARM64 Native Image build with the newest authentication features, native x86-64 compilation, deployment and runtime smoke tests remain future work. Compilation and scanning belong on build runners, not runtime nodes. The existing ARM64 Dockerfile and earlier JVM-free Native Image runtime smoke tests remain independently validated foundation milestones; they do not mean the current application is production-deployed.
+
+### JVM build candidates
+
+[build-jvm](.woodpecker/build-jvm.yml) runs on pull requests to `main` and pushes
+to `main`. It checks the fork identity, builds the API with Java 21 and validates
+the fast-jar using Python's standard library. It has no publishing step. Keep
+the complete `quarkus-app/` tree together when moving or extracting the archive.
+
+To produce a local candidate, run these commands from the checkout with Git,
+Java 21, Bash and Python 3.11 or newer. The clean build removes prior outputs.
+
+```bash
+bash ./gradlew -p tools/template-identity checkIdentity
+bash ./gradlew clean quarkusBuild --no-build-cache -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
+python3 -B scripts/ci/test_aqk8_jvm.py
+python3 -B scripts/ci/aqk8_jvm.py --local
+(cd build/artifacts && sha256sum -c *.sha256)
+```
+
+The packager writes three files to a fresh `build/artifacts/` directory.
+
+| File | Contents |
+| --- | --- |
+| `<serviceName>-<projectVersion>-jvm.tar.gz` | Validated application, launcher, dependencies and Quarkus runtime files under `quarkus-app/` |
+| `<archive>.sha256` | SHA-256 and the archive's base name |
+| `<serviceName>-<projectVersion>-jvm.json` | Schema version, service, project version, artifact type (`jvm-fast-jar`), file name, archive and inventory digests, Git SHA, event, pipeline number, retry count and working tree state |
+
+CI requires the checked-out commit to match the pipeline SHA and the working tree
+to be clean. Local builds record `event=local`, a null pipeline number and the
+actual working tree state. Neither form attests to an HTTP test or a release.
+The verifier checks the dependency inventory, the launcher's boot classpath and
+the Quarkus application index. It rejects unexpected files and the administrative
+entrypoint, then extracts the archive into a new temporary directory and compares
+each file with the original. Review these checks when upgrading Quarkus or adding
+application resources. Keep credentials, local configuration and reports outside
+the distribution. Never package the separate `build/bootstrap-admin/` output.
+
+### Production HTTP E2E on main
+
+Only a push to `main` runs the HTTP test in [build-jvm](.woodpecker/build-jvm.yml).
+The packager keeps its verified extraction in `build/e2e-app/` for that event.
+The Java 21 step starts that copy in the `prod` profile on container loopback.
+It checks the archive digest and the manifest against the project identity, Git
+revision, pipeline number and retry count before setup and again before recording success.
+It compares the complete extraction inventory with both the original build tree
+and the manifest before launch and before reporting success. The packager and
+HTTP step log the archive and inventory digests; the publisher independently
+recomputes the inventory from the archive before any upload. Both login tokens
+must be absent from the child log, even without a prefix.
+Pull requests run packaging tests and an offline harness self-test only.
+
+Use an isolated workflow network and workspace. The MongoDB service belongs to
+this workflow only. It has no published port, persistent data mount or shared
+database. Both migration passes and a pipeline-specific server path check must
+succeed before the harness seeds two synthetic accounts with BCrypt cost 12.
+The seed is specific to this disposable test. Use the interactive CLI for real
+first-ADMIN provisioning. The test never invokes that CLI or adds an HTTP route.
+
+The [HTTP harness](scripts/ci/AqkHttpE2e.java) uses Java 21 and libraries already
+in the fast-jar. It creates an ephemeral RSA key pair and an independent HMAC
+key. Keys and application logs stay in the test container's temporary directory.
+The checks cover readiness with MongoDB, service identity, persisted login,
+RS256 signature and claims, ADMIN access, USER denial, unauthenticated access,
+login errors, cache headers and rate limiting with `Retry-After`.
+
+An unsuccessful test fails `build-jvm` and therefore `quality-summary`. A successful
+run writes `build/e2e-result.json` alongside the artifacts directory, with the
+candidate metadata and `httpE2e` set to `passed`. This file is workspace evidence.
+No package is uploaded. Before promoting a candidate, verify the trusted push
+results and the digest of the exact tested archive. A rebuilt archive may differ.
+For a failed run, use the reported phase to diagnose the problem and retry in a
+fresh workspace with a new disposable service. Never print the child process log.
+
+### JVM package promotion
+
+The [publication guide](docs/jvm-publication.md) covers isolated candidate
+retention, protected release tags, exact producer verification and recovery.
+The checked-in workflow runs offline policy tests with no package credentials.
+Registry writes require separate activation after verifying the installation.
+Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---
 
