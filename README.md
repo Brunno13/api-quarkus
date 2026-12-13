@@ -4,7 +4,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 > **Current stage (December 2026):** Foundation validated on **Gradle 9.8.1**, **Quarkus 3.40.1 LTS**, **Kotlin 2.4.10**, and **Java 21**. The ADMIN-protected users API, BCrypt (cost 12), MongoDB repositories, migrations V001/V002, and one-time first-ADMIN bootstrap are implemented. Production `POST /auth/login` verifies persisted credentials, issues RS256 Bearer tokens, and now enforces **MongoDB-backed fixed-window rate limiting** by normalized identity and network origin (`429` with `Retry-After`); the `dev`/`test` mock remains separate. The phase 2.14 baseline passed **150 standard tests** and **seven dedicated MongoDB bootstrap integration tests**. On **2026-11-16**, the phase 2.15 `clean check` and `quarkusBuild` passed, as did separate private-network HTTP E2E tests for login, JWT/RBAC, `401`/`429`, HMAC/TTL counters and audited deletion of both disposable databases. The latest rate-limit MongoDB JUnit integration suite is separate from the default `check`. The older ARM64 Native Image smoke tests remain valid for the foundation, but Native Image has **not** been rebuilt with the latest authentication features. Automated key provisioning and rotation, recovery/refresh/revocation, and production deployment remain pending.
 >
-> **AQK-16 quality milestone (2026-11-24):** The self-hosted Woodpecker pull-request pipeline now enforces **eight required checks** (seven independent workflows plus a consolidated result): Spotless/ktlint, Detekt, ArchUnit, PMD CPD, JaCoCo coverage, Gitleaks, OpenGrep, and Trivy. The restored branch at `223eccc` passed all eight checks after controlled positive/negative/positive regression tests. These are **PR quality and security checks**, not an automated Native Image release or deployment pipeline.
+> **AQK-8 CI update:** Woodpecker reports nine individual workflows and a consolidated result on pull requests to `main` and pushes to `main`. The [quality summary](#coverage--quality-gates) now includes disposable MongoDB integration tests and JVM candidate verification. Branch protection is configured separately in Gitea.
 
 ---
 
@@ -469,14 +469,19 @@ the integration task from a clean build and validates fresh JUnit XML. The basel
 is five suites and 27 tests. Each suite must meet its own minimum with no failures,
 errors or skips. Update the suite inventory and fixtures together when coverage changes.
 Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
-without a database. The integration workflow is separate from `check`, HTTP E2E and
-the seven inputs to `quality-summary`. Verify its live status before requiring it in branch protection.
+without a database. The integration workflow runs separately from `check` and HTTP E2E.
+Its result is required by `quality-summary`.
 
 ### Coverage & Quality Gates
 
-**AQK-16 status (2026-11-24): implemented and enforced on pull requests.** The self-hosted Woodpecker CI exposes **seven independent required contexts**, plus `quality-summary`, which checks their completion and fails if any is unsuccessful. The restored commit `223eccc` passed all **8/8 required contexts**; the negative tests were intentionally committed and reverted to verify that regressions are blocked without leaving test fixtures in production code.
+**AQK-8:** The [summary workflow](.woodpecker/quality-summary.yml) waits for nine
+workflows and runs on both success and failure. It reads the latest Gitea status
+for each input on the same commit and event. Missing or pending statuses are
+retried for a bounded time. Only nine successes produce a passing summary.
+The summary itself is the tenth context. Verify all ten PR contexts on the fork
+before requiring them individually in branch protection.
 
-| Required PR workflow | Enforced responsibility |
+| Workflow | Responsibility |
 |---|---|
 | `security-wake-x86` | Build-runner availability prerequisite for the self-hosted CI. |
 | `quality-detekt` | **Spotless 8.10.4 / ktlint 1.8.0** formatting, **Detekt** static analysis, and **PMD CPD 7.29.0** Kotlin duplication gate for the API; Spotless and Detekt for the identity tool. |
@@ -485,9 +490,12 @@ the seven inputs to `quality-summary`. Verify its live status before requiring i
 | `security-gitleaks` | Secret detection, including repository-history inspection and reviewed existing findings policy. |
 | `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
 | `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
-| `quality-summary` | Consolidates the seven individual statuses; **all seven must be `SUCCESS`**. |
+| `integration-mongodb` | Disposable MongoDB, migration checks and integration test reports. |
+| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. |
+| `quality-summary` | Requires **9/9** successful inputs. A passing run reports `CHECKS=9`, `PASSED=9`, `FAILED_OR_NOT_SUCCESSFUL=0` and `AQK_5_CONSOLIDATED_GATE=PASS`. |
 
-The consolidated output for the restored branch was `CHECKS=7`, `PASSED=7`, `FAILED_OR_NOT_SUCCESSFUL=0`, `AQK_5_CONSOLIDATED_GATE=PASS`. No additional required PR check was introduced for AQK-16: Spotless and CPD run inside the existing `quality-detekt` workflow, and ArchUnit runs inside the existing test workflows.
+Run `python3 -B scripts/ci/test_aqk8_summary.py` from the repository root to check
+the dependency list, event isolation, retries and failure handling offline.
 
 #### Local quality commands
 
@@ -597,7 +605,8 @@ The packaged ARM64 image started in a minimal UBI Micro container and returned `
 
 ## ⚙️ CI/CD & Containerization
 
-**PR quality and security CI is operational.** The self-hosted Woodpecker workflows in `.woodpecker/` run independent checks on the build infrastructure and publish required status contexts back to Gitea. The `quality-summary` workflow consolidates the seven individual results and blocks a pull request when any is unsuccessful. The most recent AQK-16 restoration was validated with **8/8 required checks successful**.
+Woodpecker publishes the nine individual results and `quality-summary` to Gitea.
+Keep the summary required while validating the two new individual checks.
 
 ```text
 Gitea pull request
@@ -611,9 +620,9 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-gitleaks
        ├── security-opengrep
        ├── security-trivy
-       ├── integration-mongodb (separate workflow, pending required-check validation)
-       ├── build-jvm (separate workflow, pending required-check validation)
-       └── quality-summary  (requires 7/7 SUCCESS)
+       ├── integration-mongodb
+       ├── build-jvm
+       └── quality-summary  (requires 9/9 SUCCESS)
        │
        ▼
 Gitea required checks / merge review
