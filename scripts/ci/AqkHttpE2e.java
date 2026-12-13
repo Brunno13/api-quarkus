@@ -108,8 +108,17 @@ class AqkHttpE2e {
         return HexFormat.of().formatHex(md.digest());
     }
 
+    static void checkInventory(Path original, Path extraction, String expected) throws Exception {
+        // The packager verified the archive against this independent build tree.
+        // Do not let the extraction and its mutable manifest authorize each other.
+        check(expected != null && expected.matches("[a-f0-9]{64}"));
+        check(inventoryDigest(original).equals(expected));
+        check(inventoryDigest(extraction).equals(expected));
+    }
+
     static void checkExtraction(ObjectNode manifest) throws Exception {
-        check(inventoryDigest(Path.of("build/e2e-app")).equals(manifest.path("inventorySha256").textValue()));
+        checkInventory(Path.of("build/quarkus-app"), Path.of("build/e2e-app"),
+                manifest.path("inventorySha256").textValue());
     }
 
     static ObjectNode candidate(String run) throws Exception {
@@ -364,6 +373,7 @@ class AqkHttpE2e {
         check(manifest.equals(candidate(run)));
         Files.writeString(RESULT, manifest.put("httpE2e", "passed").toString() + "\n", StandardOpenOption.CREATE_NEW);
         System.out.println("AQK8_HTTP_E2E=PASS SHA256=" + manifest.path("sha256").asText()
+                + " INVENTORY_SHA256=" + manifest.path("inventorySha256").asText()
                 + " EVIDENCE_SHA256=" + digest(RESULT));
     }
 
@@ -382,16 +392,36 @@ class AqkHttpE2e {
             throw new IllegalStateException();
         }
         Path tmp = Files.createTempDirectory("aqk-inventory-");
-        Path file = tmp.resolve("quarkus-run.jar");
+        Path original = tmp.resolve("original");
+        Path extraction = tmp.resolve("extraction");
+        Path source = original.resolve("quarkus-run.jar");
+        Path file = extraction.resolve("quarkus-run.jar");
         try {
+            Files.createDirectory(original);
+            Files.createDirectory(extraction);
+            Files.writeString(source, "original");
             Files.writeString(file, "original");
-            String original = inventoryDigest(tmp);
+            String expected = inventoryDigest(original);
+            checkInventory(original, extraction, expected);
             Files.writeString(file, "altered");
-            check(!inventoryDigest(tmp).equals(original));
+            // Reject both simple extraction drift and coordinated manifest drift.
+            for (String claimed : List.of(expected, inventoryDigest(extraction))) {
+                boolean rejected = false;
+                try {
+                    checkInventory(original, extraction, claimed);
+                } catch (IllegalStateException failure) {
+                    rejected = true;
+                }
+                check(rejected);
+            }
             Files.writeString(file, "original");
-            check(inventoryDigest(tmp).equals(original));
+            checkInventory(original, extraction, expected);
+            System.out.println("AQK8_HTTP_INVENTORY_SELFTEST=PASS");
         } finally {
             Files.deleteIfExists(file);
+            Files.deleteIfExists(source);
+            Files.deleteIfExists(extraction);
+            Files.deleteIfExists(original);
             Files.delete(tmp);
         }
         System.out.println("AQK8_HTTP_SELFTEST=PASS");

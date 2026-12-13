@@ -2,15 +2,18 @@
 import base64
 from datetime import datetime, timezone
 from contextlib import chdir
+import io
 import json
 import os
 from pathlib import Path
+import tarfile
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 import aqk8_release as release
+import aqk8_jvm as jvm
 
 POLICY = dict(gitea="https://forge.invalid", woodpecker="https://ci.invalid", repository="org/demo",
               repoId=8, service="demo", tagCreators=["maintainer"])
@@ -36,10 +39,20 @@ class ReleaseTest(unittest.TestCase):
                                      PLUGIN_PROTECTION_READ="fixture"))
         self.enterContext(patch.object(release, "request", side_effect=self.request))
         self.now = int(time.time())
-        self.contents = b"exact bytes from the producer"
+        # A real gzip tar, including a PAX long path, not opaque placeholder bytes.
+        entries = {"quarkus-app/quarkus-run.jar": b"runner fixture",
+                   "quarkus-app/lib/main/" + "long-dependency-" * 7 + "1.jar": b"dependency fixture"}
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as bundle:
+            for name, data in entries.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                bundle.addfile(info, io.BytesIO(data))
+        self.contents = stream.getvalue()
+        self.inventory = jvm.inventory_digest({name: release.sha256(data) for name, data in entries.items()})
         digest = release.sha256(self.contents)
         self.meta = dict(schemaVersion=1, serviceName="demo", projectVersion=VERSION, artifactType="jvm-fast-jar",
-                         fileName=FILE, sha256=digest, inventorySha256="a" * 64, commitSha=SHA,
+                         fileName=FILE, sha256=digest, inventorySha256=self.inventory, commitSha=SHA,
                          pipelineNumber=42, pipelineReruns=1, event="push", dirty=False)
         self.evidence = encode({**self.meta, "httpE2e": "passed"})
         self.files = {FILE: self.contents, FILE + ".sha256": f"{digest}  {FILE}\n".encode(),
@@ -71,12 +84,20 @@ class ReleaseTest(unittest.TestCase):
                          status_check_contexts=["ci/woodpecker/pr/" + gate for gate in release.GATES])
         self.tag = dict(name="v1.0.0", commit={"sha": SHA})
         self.identity = dict(serviceName="demo", projectVersion=VERSION)
-        line = f"AQK8_HTTP_E2E=PASS SHA256={digest} EVIDENCE_SHA256={release.sha256(self.evidence)}"
+        line = self.http_line(self.inventory)
         self.logs = [dict(step_id=4, data=base64.b64encode(s.encode()).decode()) for s in ("ready", line)]
         self.build["children"][1]["finished"] = self.now - 400
-        self.packaged = [dict(step_id=2, data=base64.b64encode(f"AQK8_JVM_FILE={FILE} SHA256={digest}".encode()).decode())]
+        self.packaged = [dict(step_id=2, data=self.package_line(self.inventory))]
         self.promote = release.Publisher(POLICY, "tag", 43, 0, SHA)
         self.break_at = self.corrupt = None
+
+    def http_line(self, inventory):
+        return (f"AQK8_HTTP_E2E=PASS SHA256={self.meta['sha256']} INVENTORY_SHA256={inventory} "
+                f"EVIDENCE_SHA256={release.sha256(self.evidence)}")
+
+    def package_line(self, inventory):
+        return base64.b64encode((f"AQK8_JVM_FILE={FILE} SHA256={self.meta['sha256']} "
+                                 f"INVENTORY_SHA256={inventory}").encode()).decode()
 
     def request(self, origin, path, *, auth=None, data=None, missing=False):
         if origin == POLICY["woodpecker"]:
@@ -149,6 +170,45 @@ class ReleaseTest(unittest.TestCase):
                     self.promote.execute()
                 self.assertFalse(self.writes)
 
+    def test_coordinated_inventory_drift(self):
+        self.meta["inventorySha256"] = "b" * 64
+        self.evidence = encode({**self.meta, "httpE2e": "passed"})
+        self.store[CANDIDATE + "demo-1.0.0-jvm.json"] = self.evidence
+        self.logs[1]["data"] = base64.b64encode(self.http_line("b" * 64).encode()).decode()
+        # Archive, checksum and producer proof remain unchanged.
+        with self.assertRaisesRegex(release.Refused, "package and HTTP test disagree"):
+            self.promote.execute()
+        self.assertFalse(self.writes)
+        # Even internally consistent forged inventory claims cannot override the archive.
+        self.packaged[0]["data"] = self.package_line("b" * 64)
+        with self.assertRaisesRegex(release.Refused, "archive and HTTP inventory disagree"):
+            self.promote.execute()
+        self.assertFalse(self.writes)
+        # The retention path must enforce the same rule before any upload.
+        self.store.clear()
+        folder = Path("build/artifacts")
+        folder.mkdir(parents=True)
+        for name, data in self.files.items():
+            (folder / name).write_bytes(encode(self.meta) if name.endswith(".json") else data)
+        Path("build/e2e-result.json").write_bytes(self.evidence)
+        self.producer["status"] = self.build["state"] = self.build["children"][-1]["state"] = "running"
+        with self.assertRaisesRegex(release.Refused, "archive and HTTP inventory disagree"):
+            release.Publisher(POLICY, "push", 42, 1, SHA).execute()
+        self.assertFalse(self.writes)
+
+    def test_legacy_and_conflicting_inventory_proofs(self):
+        digest = self.meta["sha256"]
+        for data in (f"AQK8_JVM_FILE={FILE} SHA256={digest}",
+                     f"AQK8_JVM_FILE=wrong.tar.gz SHA256={digest} INVENTORY_SHA256={self.inventory}"):
+            with patch.dict(self.packaged[0], {"data": base64.b64encode(data.encode()).decode()}):
+                with self.assertRaisesRegex(release.Refused, "package and HTTP test disagree"):
+                    self.promote.execute()
+            self.assertFalse(self.writes)
+        self.packaged.append(self.packaged[0].copy())
+        with self.assertRaisesRegex(release.Refused, "package and HTTP test disagree"):
+            self.promote.execute()
+        self.assertFalse(self.writes)
+
     def test_missing_proof_and_expiration(self):
         for attr in ("rules", "logs", "statuses", "packaged"):
             with self.subTest(attr=attr), patch.object(self, attr, []), self.assertRaises(release.Refused):
@@ -198,6 +258,27 @@ class TransportTest(unittest.TestCase):
                 release.request(POLICY["gitea"], "/file")
             with self.assertRaises(release.Refused):
                 release.request("http://forge.invalid", "/file")
+
+    def test_archive_inventory_rejects_invalid_entries(self):
+        for names, kind in [(["quarkus-app/../escape"], tarfile.REGTYPE),
+                            (["quarkus-app/runner.jar"] * 2, tarfile.REGTYPE),
+                            (["quarkus-app/runner.jar"], tarfile.SYMTYPE),
+                            (["quarkus-app/extra/runner.jar"], tarfile.REGTYPE),
+                            (["quarkus-app/runner.jar"], tarfile.DIRTYPE)]:
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w:gz") as bundle:
+                for name in names:
+                    info = tarfile.TarInfo(name)
+                    info.type = kind
+                    if kind == tarfile.REGTYPE:
+                        info.size = 1
+                        bundle.addfile(info, io.BytesIO(b"x"))
+                    else:
+                        bundle.addfile(info)
+            with self.subTest(names=names, kind=kind), self.assertRaises(release.Refused):
+                release.archive_inventory(stream.getvalue())
+        with self.assertRaises(release.Refused):
+            release.archive_inventory(b"not a gzip tar")
 
     def test_untrusted_events_and_file_limit(self):
         for event in ("pull_request", "manual", "deployment"):

@@ -72,7 +72,11 @@ Private forks need a separate read policy before enabling publication.
 An archive contains the complete `quarkus-app/` tree. The extraction fingerprint
 is SHA-256 over sorted ASCII lines of the form `<sha256>  quarkus-app/<path>`
 with a final LF per file. The Java harness checks the file set, directory
-layout, links and bytes before startup and before writing evidence.
+layout, links and bytes against the original build tree as well as the manifest
+before startup and before writing evidence. Changing the extraction and its
+manifest together cannot authorize a different tree while the build tree is intact.
+The trusted publisher independently hashes the regular files inside the archive
+without extracting them, rejecting invalid paths, duplicates and inventory drift.
 
 The [Generic Packages registry](https://docs.gitea.com/usage/packages/generic/)
 stores three files per version. The archive and checksum come from the build.
@@ -93,8 +97,11 @@ and does not delete packages. Plan storage and cleanup separately.
 The publisher resolves the push from Gitea's latest push summary and verifies
 all ten status links and timestamps against the corresponding Woodpecker
 workflows. It checks each workflow's result, the producer attempt, the exact
-build and test step logs and the hashes of the archive and HTTP evidence.
-The producer must have finished before the tag pipeline was created. A newer
+build and test step logs and the hashes of the archive, canonical inventory and
+HTTP evidence. Both logs must agree on archive and inventory, the producer log
+must name the expected archive, and the evidence and actual archive contents
+must match the recorded inventory. Older proof lines without the inventory
+are ineligible; a new approved producing run is required. The producer must have finished before the tag pipeline was created. A newer
 attempt cannot borrow an older attempt's package. PR results never qualify.
 Keep the producer logs available for at least the entire eligibility period.
 

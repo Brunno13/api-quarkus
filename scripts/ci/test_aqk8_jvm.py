@@ -8,6 +8,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import aqk8_jvm as jvm
+import aqk8_release as release
 
 
 class JvmPackageTest(unittest.TestCase):
@@ -29,6 +30,7 @@ class JvmPackageTest(unittest.TestCase):
         archive = self.output / manifest["fileName"]
         checksum = jvm.digest(archive)
         self.assertEqual(manifest["sha256"], checksum)
+        self.assertEqual(release.archive_inventory(archive.read_bytes()), manifest["inventorySha256"])
         self.assertEqual(next(self.output.glob("*.sha256")).read_text(), f"{checksum}  {archive.name}\n")
         self.assertEqual(manifest["projectVersion"], self.identity["projectVersion"])
         self.assertEqual(manifest["artifactType"], "jvm-fast-jar")

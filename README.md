@@ -673,8 +673,11 @@ The packager keeps its verified extraction in `build/e2e-app/` for that event.
 The Java 21 step starts that copy in the `prod` profile on container loopback.
 It checks the archive digest and the manifest against the project identity, Git
 revision, pipeline number and retry count before setup and again before recording success.
-It recomputes the complete extraction inventory before launch and before reporting
-success. Both login tokens must be absent from the child log, even without a prefix.
+It compares the complete extraction inventory with both the original build tree
+and the manifest before launch and before reporting success. The packager and
+HTTP step log the archive and inventory digests; the publisher independently
+recomputes the inventory from the archive before any upload. Both login tokens
+must be absent from the child log, even without a prefix.
 Pull requests run packaging tests and an offline harness self-test only.
 
 Use an isolated workflow network and workspace. The MongoDB service belongs to

@@ -218,7 +218,8 @@ if __name__ == "__main__":
     try:
         result = package(APP, OUTPUT, json.loads(Path("template/identity.json").read_bytes()),
                          provenance(args.local))
-        print(f"AQK8_JVM_FILE={result['fileName']} SHA256={result['sha256']}")
+        print(f"AQK8_JVM_FILE={result['fileName']} SHA256={result['sha256']} "
+              f"INVENTORY_SHA256={result['inventorySha256']}")
         print("AQK8_JVM_PACKAGE=PASS")
     except InvalidCandidate as exc:
         sys.exit(f"AQK8_JVM_PACKAGE=FAIL ({exc})")

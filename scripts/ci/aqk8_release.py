@@ -3,11 +3,13 @@ import base64
 from datetime import datetime
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import tarfile
 import time
 from urllib.parse import urlsplit
 
@@ -32,6 +34,28 @@ def require(condition, reason):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def archive_inventory(content):
+    # Independently hash the approved archive itself, without extracting to disk.
+    # Keep the canonical inventory contract identical to the packager and E2E.
+    hashes = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as bundle:
+            for member in bundle:
+                parts = member.name.split("/")
+                require(member.type == tarfile.REGTYPE and not member.sparse and member.size > 0
+                        and len(parts) >= 2 and parts[0] == "quarkus-app"
+                        and all(re.fullmatch(r"[A-Za-z0-9_.+-]+", p) and p not in (".", "..") for p in parts)
+                        and "/".join(parts[1:-1]) in ("", "app", "lib/boot", "lib/main", "quarkus")
+                        and member.name not in hashes, "invalid archive inventory entry")
+                with bundle.extractfile(member) as stream:
+                    hashes[member.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
+        raise Refused("invalid archive inventory") from exc
+    require(hashes, "empty archive inventory")
+    rows = (f"{hashes[name]}  {name}\n" for name in sorted(hashes))
+    return sha256("".join(rows).encode("ascii"))
 
 
 def request(origin, path, *, auth=None, data=None, missing=False):
@@ -180,7 +204,7 @@ class Publisher:
         require(all(row["step_id"] == step["id"] for row in rows), "wrong log source")
         return "\n".join(base64.b64decode(row["data"], validate=True).decode("utf-8") for row in rows)
 
-    def proof(self, run):
+    def proof(self, run, archive):
         build = one(run["workflows"], "build-jvm", run["status"])
         for name in ("build-fast-jar", "prepare-http-e2e"):
             one(build["children"], name, "success")
@@ -191,12 +215,14 @@ class Publisher:
                 and (run["status"] == "running" or step["finished"] <= run["finished"])
                 and time.time() - step["finished"] < WEEK, "expired or stale HTTP test")
         log = self.step_log(run, step)
-        matches = re.findall(r"^AQK8_HTTP_E2E=PASS SHA256=(" + HASH + r") EVIDENCE_SHA256=(" + HASH + r")\r?$",
-                             log, re.MULTILINE)
+        matches = re.findall(r"^AQK8_HTTP_E2E=PASS SHA256=(" + HASH + r") INVENTORY_SHA256=(" + HASH
+                             + r") EVIDENCE_SHA256=(" + HASH + r")\r?$", log, re.MULTILINE)
         require(len(matches) == 1 and "AQK8_HTTP_E2E=FAIL" not in log, "missing or conflicting HTTP proof")
-        packaged = re.findall(r"^AQK8_JVM_FILE=[A-Za-z0-9_.-]+ SHA256=(" + HASH + r")\r?$",
-                              self.step_log(run, package), re.MULTILINE)
-        require(packaged == [matches[0][0]], "package and HTTP test disagree")
+        package_log = self.step_log(run, package)
+        packaged = re.findall(r"^AQK8_JVM_FILE=([A-Za-z0-9_.-]+) SHA256=(" + HASH
+                              + r") INVENTORY_SHA256=(" + HASH + r")\r?$", package_log, re.MULTILINE)
+        require(packaged == [(archive, *matches[0][:2])] and "AQK8_JVM_PACKAGE=FAIL" not in package_log,
+                "package and HTTP test disagree")
         return matches[0]
 
     def authorize(self):
@@ -204,11 +230,12 @@ class Publisher:
         trigger = self.trigger(version)
         run = self.producer(trigger) if self.event == "tag" else trigger
         require(type(run["rerun_count"]) is int and run["rerun_count"] >= 0, "invalid producer attempt")
-        return version, run["number"], run["rerun_count"], *self.proof(run)
+        archive = f"{self.service}-{version}-jvm.tar.gz"
+        return version, run["number"], run["rerun_count"], *self.proof(run, archive)
 
     def execute(self):
         approved = self.authorize()
-        version, number, attempt, digest, evidence_hash = approved
+        version, number, attempt, digest, inventory_hash, evidence_hash = approved
         base = f"{self.service}-{version}-jvm"
         archive = base + ".tar.gz"
         checksum = archive + ".sha256"
@@ -232,13 +259,14 @@ class Publisher:
         require(sha256(evidence) == evidence_hash and sha256(content) == digest
                 and sidecar == f"{digest}  {archive}\n".encode("ascii"), "candidate digest mismatch")
         meta = json.loads(evidence)
-        require(re.fullmatch(HASH, meta.get("inventorySha256", "")) and meta.get("dirty") is False
+        require(meta.get("inventorySha256") == inventory_hash and meta.get("dirty") is False
                 and all(type(meta.get(k)) is int for k in ("schemaVersion", "pipelineNumber", "pipelineReruns"))
                 and meta == dict(
             schemaVersion=1, serviceName=self.service, projectVersion=version, artifactType="jvm-fast-jar",
-            fileName=archive, sha256=digest, inventorySha256=meta["inventorySha256"], commitSha=self.commit,
+            fileName=archive, sha256=digest, inventorySha256=inventory_hash, commitSha=self.commit,
             pipelineNumber=number, pipelineReruns=attempt, event="push", dirty=False, httpE2e="passed"),
             "unapproved metadata")
+        require(archive_inventory(content) == inventory_hash, "archive and HTTP inventory disagree")
         files = {archive: content, checksum: sidecar, manifest: evidence}
         # Read the entire destination before the first PUT. Write the completion manifest last.
         missing = []
