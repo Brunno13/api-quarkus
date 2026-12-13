@@ -4,6 +4,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Element;
@@ -12,6 +15,14 @@ import org.xml.sax.SAXParseException;
 import org.xml.sax.helpers.DefaultHandler;
 
 class AqkJUnitSummary {
+    // Minimum coverage per suite. The base package changes when a fork applies its identity.
+    static final Map<String, Integer> MONGO_SUITES = Map.of(
+            "MongoUserRepositoryIntegrationTest", 5,
+            "MongoUserCredentialRepositoryIntegrationTest", 4,
+            "MongoInitialAdminBootstrapIntegrationTest", 7,
+            "MongoInitialAdminBootstrapCdiIntegrationTest", 2,
+            "MongoLoginAttemptRateLimiterIntegrationTest", 9);
+
     record Counts(long tests, long failures, long errors, long skipped) {
         Counts plus(Counts other) {
             return new Counts(Math.addExact(tests, other.tests),
@@ -33,7 +44,7 @@ class AqkJUnitSummary {
         return Long.parseLong(value);
     }
 
-    static Counts read(InputStream input, boolean identity) throws Exception {
+    static Element readSuite(InputStream input) throws Exception {
         var factory = DocumentBuilderFactory.newInstance();
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
@@ -51,9 +62,13 @@ class AqkJUnitSummary {
         if (!"testsuite".equals(root.getTagName())) {
             throw new IllegalArgumentException("unexpected JUnit root");
         }
-        // The API retains its existing skip policy; the identity tool forbids skips.
+        return root;
+    }
+
+    static Counts counts(Element root, boolean requireAll) {
+        // The API retains its existing skip policy. Identity and MongoDB forbid skips.
         var counts = new Counts(count(root, "tests"), count(root, "failures"),
-                count(root, "errors"), identity ? count(root, "skipped") : 0);
+                count(root, "errors"), requireAll ? count(root, "skipped") : 0);
         long unsuccessful = Math.addExact(counts.failures(), counts.errors());
         unsuccessful = Math.addExact(unsuccessful, counts.skipped());
         if (unsuccessful > counts.tests()) {
@@ -62,19 +77,49 @@ class AqkJUnitSummary {
         return counts;
     }
 
+    static void checkMongoSuite(Element root, Counts counts, Set<String> seen) {
+        String name = root.getAttribute("name");
+        String suite = name.substring(name.lastIndexOf('.') + 1);
+        var cases = root.getElementsByTagName("testcase");
+        if (suite.isBlank() || !seen.add(suite) || counts.tests() < MONGO_SUITES.getOrDefault(suite, 1)
+                || counts.tests() != cases.getLength()) {
+            throw new IllegalArgumentException("invalid MongoDB suite");
+        }
+        Set<String> methods = new HashSet<>();
+        for (int i = 0; i < cases.getLength(); i++) {
+            Element test = (Element) cases.item(i);
+            String method = test.getAttribute("name");
+            if (test.getParentNode() != root || !name.equals(test.getAttribute("classname"))
+                    || method.isBlank() || !methods.add(method) || test.getElementsByTagName("skipped").getLength() > 0
+                    || test.getElementsByTagName("error").getLength() > 0
+                    || test.getElementsByTagName("failure").getLength() > 0) {
+                throw new IllegalArgumentException("invalid MongoDB test case");
+            }
+        }
+    }
+
     static boolean summarize(Path directory, String prefix) throws Exception {
         Counts total = new Counts(0, 0, 0, 0);
+        boolean mongo = "AQK8_MONGO_".equals(prefix);
+        Set<String> seen = new HashSet<>();
         int files = 0;
         try (var reports = Files.newDirectoryStream(directory, "TEST-*.xml")) {
             for (Path report : reports) {
                 try (var input = Files.newInputStream(report)) {
-                    total = total.plus(read(input, !prefix.isEmpty()));
+                    Element suite = readSuite(input);
+                    var counts = counts(suite, !prefix.isEmpty());
+                    if (mongo) checkMongoSuite(suite, counts, seen);
+                    total = total.plus(counts);
                 }
                 files++;
             }
         }
         if (files == 0) {
             System.err.println(prefix + "TEST_REPORT=FAIL (no JUnit XML files)");
+            return false;
+        }
+        if (mongo && !seen.containsAll(MONGO_SUITES.keySet())) {
+            System.err.println(prefix + "TEST_REPORT=FAIL (missing MongoDB suite)");
             return false;
         }
         System.out.println(prefix + "JUNIT_XML_FILES=" + files);
@@ -90,7 +135,7 @@ class AqkJUnitSummary {
     static void expect(String xml, boolean identity, boolean expected) throws Exception {
         boolean actual;
         try (var input = new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8))) {
-            actual = read(input, identity).passed();
+            actual = counts(readSuite(input), identity).passed();
         } catch (SAXException | IllegalArgumentException | ArithmeticException e) {
             actual = false;
         }
