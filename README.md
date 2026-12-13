@@ -459,12 +459,12 @@ User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/
 | Required PR workflow | Enforced responsibility |
 |---|---|
 | `security-wake-x86` | Build-runner availability prerequisite for the self-hosted CI. |
-| `quality-detekt` | **Spotless 8.10.4 / ktlint 1.8.0** formatting, **Detekt** static analysis, and **PMD CPD 7.29.0** Kotlin duplication gate. |
-| `quality-tests` | Database-independent JUnit / Quarkus tests, including seven **ArchUnit 1.5.1** architecture checks (`ARCH000`–`ARCH006`). |
+| `quality-detekt` | **Spotless 8.10.4 / ktlint 1.8.0** formatting, **Detekt** static analysis, and **PMD CPD 7.29.0** Kotlin duplication gate for the API; Spotless and Detekt for the identity tool. |
+| `quality-tests` | Database-independent JUnit / Quarkus tests, including seven **ArchUnit 1.5.1** architecture checks (`ARCH000`–`ARCH006`); identity tool JUnit tests and manifest validation/consistency checks. |
 | `quality-coverage` | Independent test execution and **JaCoCo** verification: **LINE ≥75%** and **BRANCH ≥68%**. |
 | `security-gitleaks` | Secret detection, including repository-history inspection and reviewed existing findings policy. |
-| `security-opengrep` | Static application security analysis (SAST). |
-| `security-trivy` | Trivy security/vulnerability scan. |
+| `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
+| `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
 | `quality-summary` | Consolidates the seven individual statuses; **all seven must be `SUCCESS`**. |
 
 The consolidated output for the restored branch was `CHECKS=7`, `PASSED=7`, `FAILED_OR_NOT_SUCCESSFUL=0`, `AQK_5_CONSOLIDATED_GATE=PASS`. No additional required PR check was introduced for AQK-16: Spotless and CPD run inside the existing `quality-detekt` workflow, and ArchUnit runs inside the existing test workflows.

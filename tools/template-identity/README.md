@@ -91,7 +91,7 @@ Values are limited to 128 UTF-16 code units unless a smaller limit is listed.
 | `openApiTitle` | Display title of the HTTP API | Start with a Unicode letter or number. Additional characters can be letters, numbers, spaces, dots, underscores, parentheses and hyphens. |
 | `openApiVersion` | HTTP contract version, independent of the artifact version | Same format as `projectVersion`. |
 | `imageName` | Image name in container examples | Same format as `serviceName`. Leave registry, namespace and tag outside this field. |
-| `databaseName` | Local MongoDB database default | Up to 63 lowercase ASCII letters, digits and underscores, starting with a letter. The `api_quarkus_it_` prefix is reserved for isolated tests. |
+| `databaseName` | Local MongoDB database default | Up to 63 lowercase ASCII letters, digits and underscores, starting with a letter. The names `admin`, `local` and `config` are reserved. The `api_quarkus_it_` prefix is reserved for isolated tests. |
 
 The group and base package may differ. The default image name may also differ
 from the service name. Production issuer and audience remain external via
@@ -115,15 +115,33 @@ unchanged. Review these settings before enabling Woodpecker on a new repository.
    with an availability check for your own infrastructure. Match workflow
    labels, images, branch filters and dependencies to your runners and default
    branch. Provision fresh secrets for the fork.
-3. Run `./gradlew -p tools/template-identity clean spotlessKotlinCheck check`
-   separately from the API build. The root `check` covers the API only.
-   Use `--check` to verify the applied identity in CI. Keep `--apply` local
+3. The existing `quality-detekt` workflow runs the tool's Spotless and Detekt
+   tasks; `quality-tests` runs its tests, `validateIdentity` and `checkIdentity`.
+   The root Gradle `check` still covers the API only. For a complete local tool
+   check, run `./gradlew -p tools/template-identity clean spotlessKotlinCheck check`.
+   The CI script uses a 2 GiB Gradle heap, 1 GiB maximum metaspace, one worker
+   and in-process Kotlin compilation for the tool. Keep `--apply` local
    and review its diff before committing.
 4. On a test pull request, verify that the seven entries in `GATES` and the
    [summary workflow](../../.woodpecker/quality-summary.yml) agree. Require
    all eight PR contexts in branch protection. Confirm that a missing or
    failed check blocks the summary. Verify PR and push statuses separately
    against the fork's repository, event and exact commit SHA.
+
+## Dependency locking and security scope
+
+The tool has its own Gradle lockfile for `runtimeClasspath` and
+`testRuntimeClasspath`. Keep it committed; do not copy or edit the API lockfile
+for this purpose. When intentionally changing dependencies, regenerate the
+lockfile with `./gradlew -p tools/template-identity dependencies --write-locks`,
+review the diff and run the full tool check. The existing `security-trivy`
+workflow scans the API and tool runtime lockfiles separately and blocks if
+either inventory is invalid or has a HIGH/CRITICAL finding. Test and build
+plugin dependencies are outside this runtime vulnerability gate.
+
+The API's JaCoCo coverage and PMD CPD gates remain unchanged. The tool has its
+own tests, Spotless, Detekt, and identity validation; tool-specific coverage
+thresholds and duplication analysis are not enforced in this phase.
 
 ## Security checks after a package move
 

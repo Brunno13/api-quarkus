@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.dsl.LockMode
+
 plugins {
     kotlin("jvm") version "2.4.10"
     id("com.diffplug.spotless") version "8.10.4"
@@ -16,6 +18,17 @@ dependencies {
     implementation("com.fasterxml.jackson.core:jackson-core:2.21.7")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
+}
+
+// Keep the independent build's runtime and test inventory reproducible.
+dependencyLocking {
+    lockMode.set(LockMode.STRICT)
+}
+
+configurations.configureEach {
+    if (name == "runtimeClasspath" || name == "testRuntimeClasspath") {
+        resolutionStrategy.activateDependencyLocking()
+    }
 }
 
 spotless {

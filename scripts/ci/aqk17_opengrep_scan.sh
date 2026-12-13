@@ -8,10 +8,15 @@ if [ ! -s .opengrep.yml ] || [ ! -s .aqk17-opengrepignore ] || [ ! -x .aqk17-bin
   exit 1
 fi
 
-if [ ! -d src/main/kotlin ] || [ ! -d src/test/kotlin ]; then
-  echo 'AQK_17_OPENGREP_GATE=FAIL (Kotlin targets missing)' >&2
-  exit 1
-fi
+# AQK-7: keep the independent identity tool in the same blocking SAST scan.
+set -- src/main/kotlin src/test/kotlin \
+  tools/template-identity/src/main/kotlin tools/template-identity/src/test/kotlin
+for target in "$@"; do
+  if [ ! -d "$target" ]; then
+    echo 'AQK_17_OPENGREP_GATE=FAIL (Kotlin targets missing)' >&2
+    exit 1
+  fi
+done
 
 python3 scripts/ci/aqk17_opengrep_gate.py --self-test
 umask 077
@@ -40,7 +45,7 @@ python3 scripts/ci/aqk17_opengrep_gate.py --probe "$report_dir/probe.json"
 scan_rc=0
 ./.aqk17-bin/opengrep scan --config .opengrep.yml --json \
   --semgrepignore-filename .aqk17-opengrepignore \
-  --output "$report_dir/source.json" src/main/kotlin src/test/kotlin \
+  --output "$report_dir/source.json" "$@" \
   > "$report_dir/source.out" 2> "$report_dir/source.err" || scan_rc=$?
 echo "OPENGREP_SOURCE_EXIT_CODE=$scan_rc"
 if [ "$scan_rc" -ne 0 ]; then
@@ -102,7 +107,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-for label, directory in (("MAIN", "src/main/kotlin"), ("TEST", "src/test/kotlin")):
+for label, directory in (
+    ("MAIN", "src/main/kotlin"), ("TEST", "src/test/kotlin"),
+    ("IDENTITY_MAIN", "tools/template-identity/src/main/kotlin"),
+    ("IDENTITY_TEST", "tools/template-identity/src/test/kotlin"),
+):
     print(f"OPENGREP_DIAG_{label}_KOTLIN_CANDIDATES={sum(1 for _ in Path(directory).rglob('*.kt'))}")
 
 try:
@@ -163,6 +172,8 @@ PY_ISO
   diagnose_target SRC src
   diagnose_target MAIN src/main/kotlin
   diagnose_target TEST src/test/kotlin
+  diagnose_target IDENTITY_MAIN tools/template-identity/src/main/kotlin
+  diagnose_target IDENTITY_TEST tools/template-identity/src/test/kotlin
 
   echo 'AQK_17_OPENGREP_SCAN_EXECUTION=FAIL' >&2
   exit "$scan_rc"
