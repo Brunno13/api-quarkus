@@ -26,6 +26,8 @@ GATES = (
     "security-gitleaks",
     "security-trivy",
     "security-opengrep",
+    "integration-mongodb",
+    "build-jvm",
 )
 PAGE_SIZE = 50
 MAX_PAGES = 10

@@ -1,5 +1,5 @@
 # AQK-5: aggregate ACTUAL Gitea commit statuses even when a gate fails.
-# All seven base checks must be successful; the summary is an eighth context.
+# All nine inputs must succeed. The summary is the tenth context.
 when:
   - event: pull_request
     branch: main
@@ -20,9 +20,12 @@ depends_on:
   - security-gitleaks
   - security-trivy
   - security-opengrep
+  - integration-mongodb
+  - build-jvm
 
 steps:
   - name: consolidated-quality-summary
     image: python:3.13-alpine
     commands:
+      - python3 -B scripts/ci/test_aqk8_summary.py
       - python3 scripts/ci/aqk5-quality-summary.py
