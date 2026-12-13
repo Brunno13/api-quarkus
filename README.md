@@ -491,7 +491,7 @@ before requiring them individually in branch protection.
 | `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
 | `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
 | `integration-mongodb` | Disposable MongoDB, migration checks and integration test reports. |
-| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. |
+| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also require the isolated HTTP E2E. |
 | `quality-summary` | Requires **9/9** successful inputs. A passing run reports `CHECKS=9`, `PASSED=9`, `FAILED_OR_NOT_SUCCESSFUL=0` and `AQK_5_CONSOLIDATED_GATE=PASS`. |
 
 Run `python3 -B scripts/ci/test_aqk8_summary.py` from the repository root to check
@@ -621,7 +621,7 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-opengrep
        ├── security-trivy
        ├── integration-mongodb
-       ├── build-jvm
+       ├── build-jvm (includes HTTP E2E on main pushes)
        └── quality-summary  (requires 9/9 SUCCESS)
        │
        ▼
@@ -665,6 +665,37 @@ entrypoint, then extracts the archive into a new temporary directory and compare
 each file with the original. Review these checks when upgrading Quarkus or adding
 application resources. Keep credentials, local configuration and reports outside
 the distribution. Never package the separate `build/bootstrap-admin/` output.
+
+### Production HTTP E2E on main
+
+Only a push to `main` runs the HTTP test in [build-jvm](.woodpecker/build-jvm.yml).
+The packager keeps its verified extraction in `build/e2e-app/` for that event.
+The Java 21 step starts that copy in the `prod` profile on container loopback.
+It checks the archive digest and the manifest against the project identity, Git
+revision and pipeline number before setup and again before recording success.
+Pull requests run packaging tests and an offline harness self-test only.
+
+Use an isolated workflow network and workspace. The MongoDB service belongs to
+this workflow only. It has no published port, persistent data mount or shared
+database. Both migration passes and a pipeline-specific server path check must
+succeed before the harness seeds two synthetic accounts with BCrypt cost 12.
+The seed is specific to this disposable test. Use the interactive CLI for real
+first-ADMIN provisioning. The test never invokes that CLI or adds an HTTP route.
+
+The [HTTP harness](scripts/ci/AqkHttpE2e.java) uses Java 21 and libraries already
+in the fast-jar. It creates an ephemeral RSA key pair and an independent HMAC
+key. Keys and application logs stay in the test container's temporary directory.
+The checks cover readiness with MongoDB, service identity, persisted login,
+RS256 signature and claims, ADMIN access, USER denial, unauthenticated access,
+login errors, cache headers and rate limiting with `Retry-After`.
+
+An unsuccessful test fails `build-jvm` and therefore `quality-summary`. A successful
+run writes `build/e2e-result.json` alongside the artifacts directory, with the
+candidate metadata and `httpE2e` set to `passed`. This file is workspace evidence.
+No package is uploaded. Before promoting a candidate, verify the trusted push
+results and the digest of the exact tested archive. A rebuilt archive may differ.
+For a failed run, use the reported phase to diagnose the problem and retry in a
+fresh workspace with a new disposable service. Never print the child process log.
 
 ---
 
