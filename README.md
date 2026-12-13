@@ -55,6 +55,9 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [x] Previously validated external RSA 3072 JWT verification in a `prod` JVM smoke test (before production login existed): `/status` 200, mock `/auth/login` 404, protected endpoint without JWT 401, valid USER JWT 403, and tampered JWT 401.
 - [x] Generated a **Linux ARM64 Native Image** with Mandrel 25 via QEMU, then validated startup, `/status`, `/q/health`, and MongoDB connections in a **JVM-free UBI Micro** container.
 - [x] Built the ARM64 Docker image with `Dockerfile.native-arm64`; verified the packaged binary matches the compiled executable by SHA-256.
+- [x] Define and validate a public [template identity manifest](template/identity.json).
+- [x] Check project consistency and preview fork identity changes with `--check`.
+- [x] Apply repeatable fork configuration with `--apply`.
 
 ### 🔜 Next Steps
 
@@ -63,9 +66,6 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [ ] Establish secure production MongoDB configuration and extend persistence coverage as new use cases require it (including update/delete if added).
 - [ ] Validate repository CRUD through the deployed Native Image and on the physical ARM64 target.
 - [ ] Maintain and periodically review the enforced PR quality/security baselines, thresholds, scanner versions, and exception policies as the starter grows; add focused regression tests when a gate changes.
-- [x] Define and validate a public [template identity manifest](template/identity.json).
-- [x] Check project consistency and preview fork identity changes with `--check`.
-- [x] Apply repeatable fork configuration with `--apply`.
 - [ ] Complete refresh-token rotation, revocation/logout, session controls, abuse monitoring and additional negative security tests.
 - [ ] Validate secret distribution, clock synchronization and trusted-proxy client IP handling in the intended deployment topology. The limiter supports scheduled HMAC rotation per window.
 - [ ] Extend the existing self-hosted Woodpecker PR pipelines with target-platform OCI image publication, release automation, and deploy smoke tests.
