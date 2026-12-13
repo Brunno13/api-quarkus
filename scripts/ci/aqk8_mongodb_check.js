@@ -5,11 +5,13 @@ function requireCheck(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-requireCheck(/^[1-9][0-9]{0,17}$/.test(run) && name === "api_quarkus_it_ci_" + run, "Invalid test database");
+const e2e = process.env.AQK_HTTP_E2E === "1";
+const prefix = e2e ? "api_quarkus_it_e2e_" : "api_quarkus_it_ci_";
+requireCheck(/^[1-9][0-9]{0,17}$/.test(run) && name === prefix + run, "Invalid test database");
 const database = connect(process.env.MONGODB_URI).getSiblingDB(name);
 const admin = database.getSiblingDB("admin");
 const options = admin.runCommand({ getCmdLineOpts: 1 });
-requireCheck(options.ok === 1 && options.parsed.storage.dbPath === "/tmp/aqk-it-" + run,
+requireCheck(options.ok === 1 && options.parsed.storage.dbPath === (e2e ? "/tmp/aqk-e2e-" : "/tmp/aqk-it-") + run,
     "Unexpected database server");
 
 if (process.env.AQK_VERIFY_SCHEMA === "before") {

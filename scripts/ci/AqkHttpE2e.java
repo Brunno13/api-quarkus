@@ -1,0 +1,363 @@
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.mongodb.client.MongoClients;
+import com.mongodb.client.MongoDatabase;
+import io.quarkus.elytron.security.common.BcryptUtil;
+import org.bson.Document;
+
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
+/** CI-only black-box test. Never print HTTP bodies, child output, credentials or exception messages. */
+class AqkHttpE2e {
+    static final ObjectMapper JSON = new ObjectMapper();
+    static final SecureRandom RANDOM = new SecureRandom();
+    static final String ISSUER = "https://issuer.example.invalid";
+    static final String AUDIENCE = "disposable-api";
+    static final String MONGO = "mongodb://aqk-mongo:27017/?directConnection=true&serverSelectionTimeoutMS=3000";
+    static final Path RESULT = Path.of("build/e2e-result.json");
+    static final String BASE = "http://127.0.0.1:18080";
+    static String phase = "preflight";
+    final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    final KeyPair keys;
+    final String hmac = randomValue();
+    final Account admin = new Account("ADMIN");
+    final Account user = new Account("USER");
+    final String wrong = randomValue();
+
+    AqkHttpE2e() throws Exception {
+        var rsa = KeyPairGenerator.getInstance("RSA");
+        rsa.initialize(3072);
+        keys = rsa.generateKeyPair();
+    }
+
+    record Account(String role, String id, String email, String password) {
+        Account(String role) {
+            this(role, UUID.randomUUID().toString(), UUID.randomUUID() + "@example.invalid", randomValue());
+        }
+
+        void insert(MongoDatabase db) {
+            db.getCollection("users").insertOne(new Document("_id", id).append("name", role)
+                    .append("email", email).append("roles", List.of(role)));
+            db.getCollection("user_credentials").insertOne(new Document("_id", id)
+                    .append("passwordHash", BcryptUtil.bcryptHash(password, 12)));
+        }
+
+        @Override public String toString() { return role; }
+    }
+
+    static String randomValue() {
+        byte[] bytes = new byte[36];
+        RANDOM.nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    static void check(boolean ok) {
+        if (!ok) throw new IllegalStateException();
+    }
+
+    static String digest(Path file) throws Exception {
+        var md = MessageDigest.getInstance("SHA-256");
+        try (var in = new java.security.DigestInputStream(Files.newInputStream(file), md)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(md.digest());
+    }
+
+    static ObjectNode candidate(String run) throws Exception {
+        var identity = JSON.readTree(Path.of("template/identity.json").toFile());
+        String service = identity.required("serviceName").asText();
+        String version = identity.required("projectVersion").asText();
+        String name = service + "-" + version + "-jvm";
+        Path dir = Path.of("build/artifacts");
+        ObjectNode meta = (ObjectNode) JSON.readTree(dir.resolve(name + ".json").toFile());
+        String sha = System.getenv("CI_COMMIT_SHA");
+        check(sha.matches("[a-f0-9]{40}") && sha.equals(meta.required("commitSha").textValue())
+                && "push".equals(System.getenv("CI_PIPELINE_EVENT")) && "main".equals(System.getenv("CI_COMMIT_BRANCH"))
+                && "push".equals(meta.path("event").textValue()) && meta.path("dirty").isBoolean()
+                && !meta.path("dirty").booleanValue() && meta.path("schemaVersion").asInt() == 1
+                && meta.path("pipelineNumber").isIntegralNumber() && run.equals(meta.path("pipelineNumber").asText())
+                && service.equals(meta.path("serviceName").textValue()) && version.equals(meta.path("projectVersion").textValue())
+                && "jvm-fast-jar".equals(meta.path("artifactType").textValue())
+                && (name + ".tar.gz").equals(meta.path("fileName").textValue()));
+        String hash = digest(dir.resolve(name + ".tar.gz"));
+        check(hash.equals(meta.path("sha256").textValue())
+                && Files.readString(dir.resolve(name + ".tar.gz.sha256")).equals(hash + "  " + name + ".tar.gz\n"));
+        return meta;
+    }
+
+    void seed(MongoDatabase db, String run) {
+        check(db.getName().equals("api_quarkus_it_e2e_" + run));
+        for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap")) {
+            check(db.getCollection(table).countDocuments() == 0);
+        }
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials")) {
+            check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
+        }
+        admin.insert(db);
+        user.insert(db);
+    }
+
+    static String pem(Path path, String type, byte[] key) throws Exception {
+        String data = Base64.getMimeEncoder(64, new byte[]{10}).encodeToString(key);
+        Files.writeString(path, "-----BEGIN " + type + " KEY-----\n" + data + "\n-----END " + type + " KEY-----\n",
+                StandardOpenOption.CREATE_NEW);
+        return path.toString();
+    }
+
+    Process start(Path tmp, Path log, String database) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var process = new ProcessBuilder(java, "-jar", Path.of("build/e2e-app/quarkus-run.jar").toAbsolutePath().toString());
+        process.directory(tmp.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        var env = process.environment();
+        env.clear();
+        env.put("QUARKUS_PROFILE", "prod");
+        env.put("QUARKUS_HTTP_HOST", "127.0.0.1");
+        env.put("QUARKUS_HTTP_PORT", "18080");
+        env.put("MONGODB_URI", MONGO);
+        env.put("MONGODB_DATABASE", database);
+        env.put("JWT_ISSUER", ISSUER);
+        env.put("JWT_AUDIENCE", AUDIENCE);
+        env.put("JWT_PUBLIC_KEY_LOCATION", pem(tmp.resolve("verify.pem"), "PUBLIC", keys.getPublic().getEncoded()));
+        env.put("APP_AUTH_JWT_PRIVATE_KEY_PATH", pem(tmp.resolve("sign.pem"), "PRIVATE", keys.getPrivate().getEncoded()));
+        env.put("APP_AUTH_RATE_LIMIT_HMAC_KEY_BASE64", hmac);
+        env.put("APP_AUTH_RATE_LIMIT_IDENTITY_MAX_ATTEMPTS", "2");
+        env.put("APP_AUTH_RATE_LIMIT_IDENTITY_WINDOW_SECONDS", "300");
+        return process.start();
+    }
+
+    HttpResponse<String> request(String path, String body, String token) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(8))
+                .header("Accept", "application/json");
+        if (body != null) builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        if (token != null) builder.header("Authorization", "Bearer " + token);
+        var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        check(response.headers().allValues("Set-Cookie").isEmpty());
+        return response;
+    }
+
+    static JsonNode json(HttpResponse<String> response, int code) throws Exception {
+        check(response.statusCode() == code && response.headers().firstValue("Content-Type")
+                .orElse("").startsWith("application/json"));
+        return JSON.readTree(response.body());
+    }
+
+    void ready(Process api, String service) throws Exception {
+        long end = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        while (System.nanoTime() < end && api.isAlive()) {
+            try {
+                var response = request("/q/health/ready", null, null);
+                if (response.statusCode() != 503) {
+                    var health = json(response, 200);
+                    check("UP".equals(health.path("status").textValue()));
+                    boolean mongo = false;
+                    for (var item : health.path("checks")) {
+                        check("UP".equals(item.path("status").textValue()));
+                        mongo |= item.path("name").asText().toLowerCase(java.util.Locale.ROOT).contains("mongo");
+                    }
+                    check(mongo);
+                    var status = json(request("/status", null, null), 200);
+                    check(status.equals(JSON.valueToTree(Map.of("name", service, "status", "UP"))));
+                    return;
+                }
+            } catch (ConnectException starting) {
+                // Wait for this child only, with a bounded deadline.
+            }
+            Thread.sleep(500);
+        }
+        throw new IllegalStateException();
+    }
+
+    JsonNode login(String email, String password, int code) throws Exception {
+        var body = JSON.writeValueAsString(Map.of("email", email, "password", password));
+        var response = request("/auth/login", body, null);
+        var result = json(response, code);
+        var headers = response.headers();
+        check(headers.allValues("Cache-Control").equals(List.of("no-store"))
+                && headers.allValues("Pragma").equals(List.of("no-cache")));
+        var retry = headers.allValues("Retry-After");
+        if (code == 429) {
+            check(retry.size() == 1 && retry.getFirst().matches("[1-9][0-9]{0,2}")
+                    && Integer.parseInt(retry.getFirst()) <= 300);
+        } else {
+            check(retry.isEmpty());
+        }
+        if (code != 200) {
+            String title = switch (code) {
+                case 400 -> "Bad Request";
+                case 401 -> "Unauthorized";
+                case 429 -> "Too Many Requests";
+                default -> throw new IllegalStateException();
+            };
+            String detail = switch (code) {
+                case 400 -> "Invalid login request";
+                case 401 -> "Invalid credentials";
+                default -> "Too many login attempts";
+            };
+            check(result.equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
+        }
+        return result;
+    }
+
+    static boolean single(JsonNode value, String expected) {
+        return expected.equals(value.textValue()) ||
+                (value.isArray() && value.size() == 1 && expected.equals(value.get(0).textValue()));
+    }
+
+    String authenticate(Account account) throws Exception {
+        var body = login(account.email(), account.password(), 200);
+        check(body.size() == 4 && "Bearer".equals(body.path("tokenType").textValue())
+                && body.path("expiresIn").intValue() == 900);
+        check(body.path("user").equals(JSON.valueToTree(Map.of("id", account.id(), "name", account.role(),
+                "email", account.email(), "roles", List.of(account.role())))));
+        String jwt = body.required("accessToken").textValue();
+        String[] parts = jwt.split("\\.", -1);
+        check(parts.length == 3);
+        var decoder = Base64.getUrlDecoder();
+        var verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(keys.getPublic());
+        verifier.update((parts[0] + "." + parts[1]).getBytes(US_ASCII));
+        check(verifier.verify(decoder.decode(parts[2])));
+        var header = JSON.readTree(decoder.decode(parts[0]));
+        String kid = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(keys.getPublic().getEncoded()));
+        check("RS256".equals(header.path("alg").textValue()) && kid.equals(header.path("kid").textValue()));
+        var claims = JSON.readTree(decoder.decode(parts[1]));
+        long issued = claims.path("iat").longValue();
+        long now = Instant.now().getEpochSecond();
+        check(ISSUER.equals(claims.path("iss").textValue()) && single(claims.path("aud"), AUDIENCE)
+                && account.id().equals(claims.path("sub").textValue()) && account.email().equals(claims.path("upn").textValue())
+                && claims.path("groups").isArray() && single(claims.path("groups"), account.role())
+                && issued <= now && now - issued <= 30 && claims.path("exp").longValue() == issued + 900);
+        return jwt;
+    }
+
+    void exercise(Process api, String service) throws Exception {
+        phase = "readiness";
+        ready(api, service);
+        System.out.println("AQK8_HTTP_HEALTH_IDENTITY=PASS");
+        phase = "login-400";
+        login("", wrong, 400);
+        // Keep the two admissions and the blocked request in one fixed window.
+        long remaining = 300 - Instant.now().getEpochSecond() % 300;
+        if (remaining <= 15) Thread.sleep((remaining + 1) * 1000);
+        phase = "login-401";
+        login(admin.email(), wrong, 401);
+        phase = "admin-jwt";
+        String adminToken = authenticate(admin);
+        phase = "login-429";
+        login(admin.email(), admin.password(), 429);
+        phase = "user-jwt";
+        String userToken = authenticate(user);
+        System.out.println("AQK8_HTTP_LOGIN_JWT_RATE_LIMIT=PASS");
+        String path = "/users/" + user.id();
+        phase = "anonymous-401";
+        var anonymous = request(path, null, null);
+        check(anonymous.statusCode() == 401 && anonymous.body().isBlank()
+                && anonymous.headers().firstValue("WWW-Authenticate").orElse("").startsWith("Bearer"));
+        phase = "user-403";
+        var forbidden = request(path, null, userToken);
+        check(forbidden.statusCode() == 403 && forbidden.body().isBlank());
+        phase = "admin-200";
+        var found = json(request(path, null, adminToken), 200);
+        check(found.equals(JSON.valueToTree(Map.of("id", user.id(), "name", user.role(), "email", user.email()))));
+        check(api.isAlive());
+        System.out.println("AQK8_HTTP_RBAC=PASS");
+    }
+
+    void checkLog(String log) {
+        check(!log.isBlank());
+        for (String forbidden : List.of(admin.password(), user.password(), wrong, admin.email(), user.email(),
+                hmac, "PRIVATE KEY", "Bearer ", "accessToken", "passwordHash", "mongodb://", "Login processing failed",
+                Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
+            check(!log.contains(forbidden));
+        }
+    }
+
+    void run(Path tmp) throws Exception {
+        String run = System.getenv("CI_PIPELINE_NUMBER");
+        String database = System.getenv("MONGODB_DATABASE");
+        check(run.matches("[1-9][0-9]{0,17}") && MONGO.equals(System.getenv("MONGODB_URI"))
+                && ("api_quarkus_it_e2e_" + run).equals(database) && !Files.exists(RESULT)
+                && tmp.toString().matches("/tmp/aqk-http\\.[a-zA-Z0-9]{8}") && !Files.isSymbolicLink(tmp));
+        var manifest = candidate(run);
+        phase = "disposable-server";
+        try (var client = MongoClients.create(MONGO)) {
+            var options = client.getDatabase("admin").runCommand(new Document("getCmdLineOpts", 1));
+            check(("/tmp/aqk-e2e-" + run).equals(options.getEmbedded(List.of("parsed", "storage", "dbPath"), String.class)));
+            var db = client.getDatabase(database);
+            phase = "seed";
+            seed(db, run);
+            phase = "launch";
+            Path log = tmp.resolve("api.log");
+            Process api = start(tmp, log, database);
+            try {
+                exercise(api, manifest.path("serviceName").asText());
+                phase = "persisted-limiter";
+                check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
+            } finally {
+                api.destroy();
+                if (!api.waitFor(5, TimeUnit.SECONDS)) {
+                    api.destroyForcibly();
+                    check(api.waitFor(3, TimeUnit.SECONDS));
+                }
+            }
+            phase = "log-redaction";
+            checkLog(Files.readString(log));
+        }
+        phase = "evidence";
+        check(manifest.equals(candidate(run)));
+        Files.writeString(RESULT, manifest.put("httpE2e", "passed").toString() + "\n", StandardOpenOption.CREATE_NEW);
+        System.out.println("AQK8_HTTP_E2E=PASS SHA256=" + manifest.path("sha256").asText());
+    }
+
+    void selfTest() {
+        check(single(JSON.valueToTree(List.of(AUDIENCE)), AUDIENCE));
+        check(!single(JSON.valueToTree(List.of(AUDIENCE, "extra")), AUDIENCE));
+        checkLog("clean");
+        for (String sensitive : List.of(hmac, admin.password(), user.email(), "Bearer ", "PRIVATE KEY")) {
+            try {
+                checkLog("prefix " + sensitive);
+            } catch (IllegalStateException expected) {
+                continue;
+            }
+            throw new IllegalStateException();
+        }
+        System.out.println("AQK8_HTTP_SELFTEST=PASS");
+    }
+
+    public static void main(String[] args) {
+        try {
+            check(args.length == 1);
+            var test = new AqkHttpE2e();
+            if (args[0].equals("--self-test")) test.selfTest();
+            else test.run(Path.of(args[0]));
+        } catch (Exception | LinkageError failure) {
+            System.err.println("AQK8_HTTP_E2E=FAIL phase=" + phase + " type=" + failure.getClass().getSimpleName());
+            System.exit(1);
+        }
+    }
+}

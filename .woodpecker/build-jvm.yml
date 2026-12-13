@@ -12,6 +12,23 @@ when:
   - event: push
     branch: main
 
+# This service lives in the build workflow's own network, separate from integration-mongodb.
+services:
+  - name: aqk-mongo
+    image: mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c
+    pull: false
+    when:
+      - event: push
+        branch: main
+    environment:
+      GLIBC_TUNABLES: glibc.pthread.rseq=1
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -d -m 700 -o mongodb -g mongodb /tmp/aqk-e2e-${CI_PIPELINE_NUMBER}
+        exec gosu mongodb mongod --bind_ip_all --dbpath /tmp/aqk-e2e-${CI_PIPELINE_NUMBER} --logpath /tmp/aqk-e2e.log
+
 steps:
   - name: build-fast-jar
     image: eclipse-temurin:21-jdk
@@ -23,6 +40,7 @@ steps:
           '-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:-HeapDumpOnOutOfMemoryError' \
           -Pkotlin.compiler.execution.strategy=in-process
       - bash ./gradlew clean quarkusBuild --no-build-cache --no-daemon --console=plain --max-workers=2 -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
+      - java -cp 'build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' scripts/ci/AqkHttpE2e.java --self-test
 
   - name: verify-and-package
     image: python:3.13-bookworm
@@ -30,3 +48,21 @@ steps:
     commands:
       - python3 -B scripts/ci/test_aqk8_jvm.py
       - python3 -B scripts/ci/aqk8_jvm.py
+
+  - name: prepare-http-e2e
+    image: mongo:8.0@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c
+    pull: false
+    when:
+      - event: push
+        branch: main
+    commands:
+      - bash scripts/ci/aqk8_mongodb.sh prepare-e2e
+
+  - name: http-e2e-prod
+    image: eclipse-temurin:21-jdk
+    pull: false
+    when:
+      - event: push
+        branch: main
+    commands:
+      - bash scripts/ci/aqk8_mongodb.sh http-e2e

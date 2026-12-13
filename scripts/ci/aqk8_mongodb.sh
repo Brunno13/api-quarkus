@@ -16,6 +16,13 @@ export MONGODB_URI='mongodb://aqk-mongo:27017/?directConnection=true&serverSelec
 export MONGODB_DATABASE="api_quarkus_it_ci_${CI_PIPELINE_NUMBER}"
 export MONGOSH_DISABLE_TELEMETRY=1
 
+if [[ ${1:-} == prepare-e2e || ${1:-} == http-e2e ]]; then
+  [[ ${CI_PIPELINE_EVENT:-} == push && ${CI_COMMIT_BRANCH:-} == main &&
+     ${CI_COMMIT_SHA:-} =~ ^[a-f0-9]{40}$ ]] || fail 'expected a main push'
+  export MONGODB_DATABASE="api_quarkus_it_e2e_${CI_PIPELINE_NUMBER}"
+  export AQK_HTTP_E2E=1
+fi
+
 prepare() {
   local ready=false pass migration
   for ((attempt=1; attempt<=10; attempt++)); do
@@ -40,7 +47,14 @@ prepare() {
 }
 
 case ${1:-} in
-  prepare) prepare ;;
+  prepare|prepare-e2e) prepare ;;
+  http-e2e)
+    umask 077
+    work=$(mktemp -d /tmp/aqk-http.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    timeout --kill-after=10s 180s java -cp 'build/e2e-app/lib/boot/*:build/e2e-app/lib/main/*' \
+      scripts/ci/AqkHttpE2e.java "$work"
+    ;;
   test)
     java scripts/ci/AqkJUnitSummary.java --self-test
     # Only quality-coverage collects the API coverage report consumed by the gate.
@@ -48,5 +62,5 @@ case ${1:-} in
       --no-build-cache --no-daemon --console=plain --max-workers=2
     java scripts/ci/AqkJUnitSummary.java build/test-results/mongoIntegrationTest AQK8_MONGO_
     ;;
-  *) fail 'expected prepare or test' ;;
+  *) fail 'expected prepare, test, prepare-e2e or http-e2e' ;;
 esac

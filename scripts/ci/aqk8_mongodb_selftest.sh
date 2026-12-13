@@ -17,6 +17,14 @@ reject() {
 
 guard=(bash scripts/ci/aqk8_mongodb.sh prepare)
 reject 'invalid pipeline number' env CI_PIPELINE_NUMBER=invalid "${guard[@]}"
+for mode in prepare-e2e http-e2e; do
+  for event in pull_request tag; do
+    reject 'expected a main push' env CI_PIPELINE_NUMBER=123 CI_PIPELINE_EVENT="$event" \
+      CI_COMMIT_BRANCH=main CI_COMMIT_SHA="$(printf '%040d' 1)" bash scripts/ci/aqk8_mongodb.sh "$mode"
+  done
+  reject 'expected a main push' env CI_PIPELINE_NUMBER=123 CI_PIPELINE_EVENT=push CI_COMMIT_BRANCH=other \
+    CI_COMMIT_SHA="$(printf '%040d' 1)" bash scripts/ci/aqk8_mongodb.sh "$mode"
+done
 for key in MONGODB_DATABASE MONGODB_URI QUARKUS_MONGODB_DATABASE QUARKUS_MONGODB_CONNECTION_STRING; do
   reject 'external MongoDB configuration' env CI_PIPELINE_NUMBER=123 "$key=unexpected" "${guard[@]}"
 done
