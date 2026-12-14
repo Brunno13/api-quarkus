@@ -2,7 +2,7 @@
 
 Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Designed to be forked into independent production projects, with a feature-first modular monolith, clear architecture boundaries, environment-based configuration, and an incremental quality and security strategy.
 
-> **Current stage (December 2026):** Foundation validated on **Gradle 9.8.1**, **Quarkus 3.40.1 LTS**, **Kotlin 2.4.10**, and **Java 21**. The ADMIN-protected users API, BCrypt (cost 12), MongoDB repositories, migrations V001/V002, and one-time first-ADMIN bootstrap are implemented. Production `POST /auth/login` verifies persisted credentials, issues RS256 Bearer tokens, and now enforces **MongoDB-backed fixed-window rate limiting** by normalized identity and network origin (`429` with `Retry-After`); the `dev`/`test` mock remains separate. The phase 2.14 baseline passed **150 standard tests** and **seven dedicated MongoDB bootstrap integration tests**. On **2026-11-16**, the phase 2.15 `clean check` and `quarkusBuild` passed, as did separate private-network HTTP E2E tests for login, JWT/RBAC, `401`/`429`, HMAC/TTL counters and audited deletion of both disposable databases. The latest rate-limit MongoDB JUnit integration suite is separate from the default `check`. The older ARM64 Native Image smoke tests remain valid for the foundation, but Native Image has **not** been rebuilt with the latest authentication features. Automated key provisioning and rotation, recovery/refresh/revocation, and production deployment remain pending.
+> **Current stage (December 2026):** Foundation validated on **Gradle 9.8.1**, **Quarkus 3.40.1 LTS**, **Kotlin 2.4.10**, and **Java 21**. The ADMIN-protected users API, BCrypt (cost 12), MongoDB repositories, migrations V001/V002, and one-time first-ADMIN bootstrap are implemented. Production `POST /auth/login` verifies persisted credentials, issues RS256 Bearer tokens, and now enforces **MongoDB-backed fixed-window rate limiting** by normalized identity and network origin (`429` with `Retry-After`); the `dev`/`test` mock remains separate. The phase 2.14 baseline passed **150 standard tests** and **seven dedicated MongoDB bootstrap integration tests**. On **2026-11-16**, the phase 2.15 `clean check` and `quarkusBuild` passed, as did separate private-network HTTP E2E tests for login, JWT/RBAC, `401`/`429`, HMAC/TTL counters and audited deletion of both disposable databases. The latest rate-limit MongoDB JUnit integration suite is separate from the default `check`. Both ARM64 variants passed isolated HTTP authentication tests under QEMU. Registry and physical ARM64 validation are pending. Automated key provisioning and rotation, recovery/refresh/revocation, and production deployment remain pending.
 >
 > **AQK-8 CI update:** Woodpecker reports nine individual workflows and a consolidated result on pull requests to `main` and pushes to `main`. The [quality summary](#coverage--quality-gates) now includes disposable MongoDB integration tests and JVM candidate verification. Branch protection is configured separately in Gitea.
 
@@ -22,7 +22,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - **Authentication** uses a mock in `dev`/`test` and persisted MongoDB + BCrypt login in `prod`. Production issues bounded RS256 JWTs with an issuer, audience and key ID, supports staged RSA key rotation and enforces RBAC.
 - **Production Login Rate Limiting:** Shared MongoDB fixed-window quotas per normalized e-mail and network origin, HMAC-SHA256 pseudonymous keys, TTL cleanup, fail-closed admission and generic HTTP `429` / `Retry-After`.
 - **Enforced PR Quality & Security:** Self-hosted Woodpecker required checks for Spotless/ktlint, Detekt, ArchUnit architecture tests, JaCoCo line/branch coverage, PMD CPD Kotlin duplication, Gitleaks secret scanning, OpenGrep SAST, Trivy, and a fail-closed consolidated status. Standard `check` remains database-independent.
-- **Portable Delivery:** Validated Native Image for `linux/arm64` in a JVM-free OCI runtime. Automated image publication, release/deployment workflows, and native `linux/amd64` builds remain planned; the Woodpecker PR quality/security pipelines are already operational.
+- **Portable Delivery:** Validated Native Image for `linux/arm64` in a JVM-free OCI runtime. The joint publisher requires installation and operational validation. Deployment and native `linux/amd64` builds remain planned.
 
 ---
 
@@ -68,7 +68,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [ ] Maintain and periodically review the enforced PR quality/security baselines, thresholds, scanner versions, and exception policies as the starter grows; add focused regression tests when a gate changes.
 - [ ] Complete refresh-token rotation, revocation/logout, session controls, abuse monitoring and additional negative security tests.
 - [ ] Validate secret distribution, clock synchronization and trusted-proxy client IP handling in the intended deployment topology. The limiter supports scheduled HMAC rotation per window.
-- [ ] Extend the existing self-hosted Woodpecker PR pipelines with target-platform OCI image publication, release automation, and deploy smoke tests.
+- [ ] Validate push retention and protected-tag promotion of both ARM64 images on installed Woodpecker workers.
 - [ ] Harden readiness, logging, observability, and production configuration.
 - [ ] Add native **Linux x86-64 (`linux/amd64`)** build and runtime validation in the final delivery phases; ARM64 remains the currently validated native target.
 
@@ -491,7 +491,7 @@ before requiring them individually in branch protection.
 | `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
 | `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
 | `integration-mongodb` | Disposable MongoDB, migration checks and integration test reports. |
-| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also require the isolated HTTP E2E. |
+| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also require JVM and ARM64 image E2E and candidate retention. |
 | `quality-summary` | Requires **9/9** successful inputs. A passing run reports `CHECKS=9`, `PASSED=9`, `FAILED_OR_NOT_SUCCESSFUL=0` and `AQK_5_CONSOLIDATED_GATE=PASS`. |
 
 Run `python3 -B scripts/ci/test_aqk8_summary.py` from the repository root to check
@@ -545,15 +545,19 @@ Native Image is a **required delivery path for Linux ARM64**, not an optional ex
 
 ### A. Generate native-image inputs with Java 21
 
-Run Gradle in an environment with a Java 21 toolchain:
+Use a separate clean checkout of the same revision for native preparation.
+Keep the verified JVM candidate, its extraction and the HTTP evidence in
+the original workspace. Both Gradle builds write to `build/`.
 
 ```bash
+builder=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:321e89a847d419f671c2ccab0ec572262ef48858cfb72174f18d2e0bc01e1a20
 ./gradlew quarkusBuild \
+  -Dquarkus.profile=prod \
   -Dquarkus.package.jar.enabled=false \
   -Dquarkus.native.enabled=true \
   -Dquarkus.native.sources-only=true \
   -Dquarkus.native.container-build=true \
-  -Dquarkus.native.builder-image=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 \
+  -Dquarkus.native.builder-image="$builder" \
   --console=plain
 ```
 
@@ -561,17 +565,18 @@ This prepares `build/native-sources/`, including `native-image.args`, the interm
 
 ### B. Compile for Linux ARM64 using Mandrel 25
 
-With a working `linux/arm64` QEMU/binfmt handler (or on an ARM64 build host):
+In the same shell, use a working `linux/arm64` QEMU/binfmt handler or an ARM64 build host.
+Check that the generated builder reference matches the pinned image before compiling.
 
 ```bash
-cd build/native-sources
+test "$(cat build/native-sources/native-builder.image)" = "$builder" || exit 1
 
 docker run --rm --platform linux/arm64 \
   --cpus=4 --memory=5g --memory-swap=6g \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/work" -w /work \
+  -v "$PWD/build/native-sources:/work" -w /work \
   --entrypoint /bin/bash \
-  quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 \
+  "$builder" \
   -lc 'native-image $(cat native-image.args) -J-Xmx3g --parallelism=2'
 ```
 
@@ -597,9 +602,42 @@ docker image inspect api-quarkus:native-arm64 \
 
 The packaged ARM64 image started in a minimal UBI Micro container and returned `UP` from `GET /status` and `GET /q/health`, including synchronous and reactive MongoDB checks against an isolated MongoDB 8.0 instance. The packaged executable matched the original binary by SHA-256. These are **runtime smoke tests**, not full native CRUD tests or a production-host validation.
 
+### D. Prepare the JVM image and check a running candidate
+
+In the original workspace, use the clean, verified fast-jar from the same
+revision. [Dockerfile.jvm](src/main/docker/Dockerfile.jvm) targets Java 21 and
+copies the launcher, dependency inventory and all three application directories.
+Both runtime Dockerfiles pin multi-platform base images. Select ARM64 explicitly.
+
+```bash
+image=$(python3 -c 'import json; print(json.load(open("template/identity.json"))["imageName"])')
+docker buildx build --platform linux/arm64 --load \
+  -f src/main/docker/Dockerfile.jvm -t "$image:jvm-arm64" .
+docker image inspect "$image:jvm-arm64" --format 'OS={{.Os}} ARCH={{.Architecture}}'
+```
+
+`build-jvm` compiles the separate smoke tests on PRs and main pushes. To run
+them against either candidate, start that image in an isolated network with
+the production settings, ephemeral keys and a disposable MongoDB instance.
+Run the following from the JVM workspace with its existing Quarkus build
+metadata. Set the test host and port to the candidate reachable from the
+test runner, without publishing a public port.
+
+```bash
+QUARKUS_HTTP_TEST_HOST=127.0.0.1 QUARKUS_HTTP_TEST_PORT=18080 \
+  QUARKUS_DEVSERVICES_ENABLED=false QUARKUS_MONGODB_DEVSERVICES_ENABLED=false \
+  ./gradlew testNative -x quarkusBuild --rerun --tests '*StatusResourceIT'
+```
+
+The external host selects the running target. Skipping `quarkusBuild` avoids a
+second compilation. Require three successful cases in `build/test-results/testNative/`
+for service identity, health and readiness with MongoDB. Verify the running
+image digest and architecture separately. The HTTP checks alone cannot
+identify which runtime served the requests.
+
 **Planned native x86-64:** A dedicated **Linux x86-64 (`linux/amd64`) Native Image build and runtime target** is part of the longer-term release roadmap. It has **not been implemented or tested**; compiler selection, build validation, and image publication will be addressed in the final project phases, without changing the currently validated ARM64 path.
 
-**Pending for ARM64:** native CRUD behavior, execution on physical ARM64 hardware, load tests, automated release publication, and production deployment.
+**Pending for ARM64:** native CRUD behavior, execution on physical ARM64 hardware, load tests, registry and release workflow validation, and production deployment.
 
 ---
 
@@ -621,20 +659,20 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-opengrep
        ├── security-trivy
        ├── integration-mongodb
-       ├── build-jvm (includes HTTP E2E on main pushes)
+       ├── build-jvm (includes HTTP E2E and OCI retention on main pushes)
        └── quality-summary  (requires 9/9 SUCCESS)
        │
        ▼
 Gitea required checks / merge review
 ```
 
-The production OCI delivery and deployment path is **not** yet automated. Target-platform OCI image publication, a fresh ARM64 Native Image build with the newest authentication features, native x86-64 compilation, deployment and runtime smoke tests remain future work. Compilation and scanning belong on build runners, not runtime nodes. The existing ARM64 Dockerfile and earlier JVM-free Native Image runtime smoke tests remain independently validated foundation milestones; they do not mean the current application is production-deployed.
+The [ARM64 publication guide](docs/oci-publication.md) covers candidate digests and physical acceptance. On main pushes, the [administrative worker](docs/oci-runner.md) uses the existing runner's Docker socket. Review workflow changes before execution. The publisher runs separately without Docker access. Both variants passed isolated HTTP tests under QEMU. The joint workflow still needs operational validation. Physical acceptance uses prebuilt images and requires separate authorization. Deployment is a separate operation.
 
 ### JVM build candidates
 
 [build-jvm](.woodpecker/build-jvm.yml) runs on pull requests to `main` and pushes
 to `main`. It checks the fork identity, builds the API with Java 21 and validates
-the fast-jar using Python's standard library. It has no publishing step. Keep
+the fast-jar using Python's standard library. Only the installed publisher handles retention and promotion. Keep
 the complete `quarkus-app/` tree together when moving or extracting the archive.
 
 To produce a local candidate, run these commands from the checkout with Git,
@@ -678,7 +716,8 @@ and the manifest before launch and before reporting success. The packager and
 HTTP step log the archive and inventory digests; the publisher independently
 recomputes the inventory from the archive before any upload. Both login tokens
 must be absent from the child log, even without a prefix.
-Pull requests run packaging tests and an offline harness self-test only.
+Pull requests compile both HTTP harnesses and exercise the packaging,
+publication and OCI lab checks offline.
 
 Use an isolated workflow network and workspace. The MongoDB service belongs to
 this workflow only. It has no published port, persistent data mount or shared
@@ -704,14 +743,55 @@ results and the digest of the exact tested archive. A rebuilt archive may differ
 For a failed run, use the reported phase to diagnose the problem and retry in a
 fresh workspace with a new disposable service. Never print the child process log.
 
-### JVM package promotion
+### ARM64 image E2E in a disposable lab
+
+The [OCI runner](scripts/ci/aqk9_oci_e2e.py) tests one local image at a time.
+Use a trusted Linux Docker host with ARM64 execution support, Python 3.11+,
+`findmnt`, tmpfs at `/dev/shm` and a local Docker Unix socket. Keep Docker
+access and registry credentials out of PR containers. The lab needs the
+MongoDB 8 image pinned in the runner and `eclipse-temurin:21-jdk` locally.
+It pulls no images. Review the scripts, fast-jar inventory and image IDs on
+the host before running any code with Docker access.
+
+Use the verified fast-jar from the same revision for the probe's dependencies.
+Set `NATIVE_IMAGE_ID` and `JVM_IMAGE_ID` to the complete local `sha256:` IDs
+from `docker image inspect`. Run from the repository root.
+
+```bash
+python3 -B scripts/ci/test_aqk9_oci_e2e.py
+python3 -I -B scripts/ci/aqk9_oci_e2e.py native "$NATIVE_IMAGE_ID" build/quarkus-app
+python3 -I -B scripts/ci/aqk9_oci_e2e.py jvm "$JVM_IMAGE_ID" build/quarkus-app
+```
+
+If Docker requires sudo, validate it interactively with `sudo -v` in the
+same terminal and append `--sudo` to each lab command. The runner uses
+`sudo -n` for Docker only. Keep the session active through cleanup.
+
+Each run creates an internal network and an empty MongoDB instance, checks
+the target, applies both migrations twice and seeds synthetic accounts.
+The [probe](scripts/ci/AqkOciE2e.java) shares loopback with the API.
+No ports are published. Ephemeral keys stay in tmpfs. The checks cover
+startup rejection, login and RBAC, counter HMACs and TTL index settings,
+RSA rotation, missing HMAC configuration and loss of MongoDB. The final
+test intentionally stops the lab database. Expect `AQK9_CLEANUP_PASS`
+and the matching `AQK9_PASS` marker. On interruption, inspect only resources
+with the lab's unique `aqk9.e2e` label. Preserve sanitized evidence and
+verify ownership before removing leftovers.
+
+The main push runs these checks sequentially on the build host. Record
+the platform, image ID, source revision and test results for each variant.
+Verify the registry manifest digest and physical ARM64 execution separately.
+This lab runner compiles its own probe. Keep it on the build host and use
+prebuilt probes on the physical acceptance host.
+
+### JVM package and ARM64 image promotion
 
 The [publication guide](docs/jvm-publication.md) covers candidate
 retention, protected release tags, exact producer verification and recovery.
 Pull requests run offline policy tests with no package credentials. Candidate
 retention requires an administrator-installed publisher and package-writing
 secret. Protected release tags promote the exact retained JVM bytes, without
-recompilation, after verifying the producer and tag policy. The first stable
+recompilation, after verifying the producer, tag policy and physical approval. Joint
 publication requires operational validation. See the guide for the current
 administrative-trust model, its limits and fork configuration.
 Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
@@ -739,4 +819,4 @@ Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---
 
-This repository is a reusable backend foundation. The users REST API, persisted production login, external-key RS256 issuance/verification, and **phase 2.15 MongoDB-backed login rate limiting** passed the latest database-independent build gates and private HTTP E2E checks. The phase 2.14 baseline of **150 standard tests** remains historical; tagged MongoDB JUnit integration tests are separate. The **AQK-16 required PR quality/security gates** (Spotless, Detekt, ArchUnit, PMD CPD, JaCoCo, Gitleaks, OpenGrep, Trivy, and consolidated status) passed at `223eccc` after controlled negative testing and restoration. The earlier ARM64 Native Image smoke test remains a foundation milestone; native rebuild with updated authentication, native x86-64 delivery, managed secrets/rotation, and release/deploy automation remain future work.
+This repository is a reusable backend foundation. The users REST API, persisted production login, external-key RS256 issuance/verification, and **phase 2.15 MongoDB-backed login rate limiting** passed the latest database-independent build gates and private HTTP E2E checks. The phase 2.14 baseline of **150 standard tests** remains historical; tagged MongoDB JUnit integration tests are separate. The **AQK-16 required PR quality/security gates** (Spotless, Detekt, ArchUnit, PMD CPD, JaCoCo, Gitleaks, OpenGrep, Trivy, and consolidated status) passed at `223eccc` after controlled negative testing and restoration. Current ARM64 images passed authentication and rate-limit tests under emulation. Physical acceptance, joint release validation, native x86-64 delivery and deployment remain pending.

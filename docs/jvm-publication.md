@@ -2,8 +2,9 @@
 
 The repository runs offline publication tests in `build-jvm` on pull requests
 and retains candidates on protected main pushes. The tag workflow is configured
-to promote an eligible stable candidate without recompiling it. The first stable
-publication requires a separately authorized operational validation.
+to promote an eligible stable candidate without recompiling it. The installed
+publisher also requires [both ARM64 images](oci-publication.md) and their
+physical acceptance for a release. Validate this joint installation separately.
 
 ### Current installation model
 
@@ -36,9 +37,12 @@ private installation details into Git.
 
 ## Publisher installation and tag policy
 
-Install the reviewed [publisher](../scripts/ci/aqk8_release.py) independently of
-the checkout on an isolated publisher runtime. Use Python 3.11 or later with
-the fixed entrypoint `python3 -I /opt/aqk/aqk8_release.py`. The entrypoint and
+Install the reviewed [publisher](../scripts/ci/aqk8_release.py) and the
+[required OCI modules](oci-publication.md) independently of
+the checkout in a separate publisher container on the existing build host.
+Review the [administrative worker and its host mounts](oci-runner.md).
+Use Python 3.11 or later with
+the fixed entrypoint `python3 -I -B /opt/aqk/aqk8_release.py`. The entrypoint and
 `/opt/aqk/publisher.json` must be read-only and outside the shared workspace.
 Keep the working directory at the checked-out workspace root. Never let
 pipeline settings choose a file to execute, an origin, an owner or a policy.
@@ -53,6 +57,8 @@ Example installation policy for a public user and repository on a private networ
   "repository": "owner/catalog",
   "repoId": 8,
   "service": "catalog-api",
+  "image": "catalog-api",
+  "lastStableVersion": "1.0.0",
   "tagCreators": ["maintainer"]
 }
 ```
@@ -96,8 +102,8 @@ no JVM build, tests or MongoDB service are scheduled for the tag.
 | Event | Operation |
 | --- | --- |
 | PR to main | Test the build, extraction, log guards and publication rules offline. No package credentials. |
-| Push to main | Build once, run the extracted candidate in production mode and retain it after HTTP success. The other checks may still be running. |
-| Protected release tag | Wake the runner, retrieve the approved producer and promote the retained bytes. Skip compilation, tests and MongoDB setup on this event. |
+| Push to main | Test the extracted JVM candidate and both ARM64 images before retaining all three. Other checks may still be running. |
+| Protected release tag | Verify the producer and physical acceptance. Promote retained bytes without compilation, tests or MongoDB setup. |
 
 An archive contains the complete `quarkus-app/` tree. The extraction fingerprint
 is SHA-256 over sorted ASCII lines of the form `<sha256>  quarkus-app/<path>`
