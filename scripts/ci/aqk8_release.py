@@ -98,7 +98,8 @@ def read_file(path):
 
 
 class Publisher:
-    def __init__(self, policy, event, number, attempt, commit):
+    def __init__(self, policy, event, number, attempt, commit, images=None):
+        self.images = images
         self.event, self.number, self.attempt, self.commit = event, number, attempt, commit
         require(event in ("push", "tag") and number > 0 and attempt >= 0 and re.fullmatch(SHA, commit),
                 "invalid invocation")
@@ -136,6 +137,8 @@ class Publisher:
                 "unexpected main revision or protection")
         content = self.forge("/contents/template/identity.json?ref=" + self.commit)
         identity = json.loads(base64.b64decode(content["content"]))
+        if self.images is not None:
+            require(identity["imageName"] == self.images.image, "wrong image destination")
         version = identity["projectVersion"]
         require(identity["serviceName"] == self.service and re.fullmatch(VERSION + r"(?:-SNAPSHOT)?", version),
                 "unsupported identity")
@@ -247,7 +250,10 @@ class Publisher:
         run = self.producer(trigger) if self.event == "tag" else trigger
         require(type(run["rerun_count"]) is int and run["rerun_count"] >= 0, "invalid producer attempt")
         archive = f"{self.service}-{version}-jvm.tar.gz"
-        return version, run["number"], run["rerun_count"], *self.proof(run, archive)
+        proof = self.proof(run, archive)
+        if self.images is not None:
+            self.images.authorize(self, version, run, trigger, proof[1])
+        return version, run["number"], run["rerun_count"], *proof
 
     def execute(self):
         approved = self.authorize()
@@ -291,8 +297,15 @@ class Publisher:
             require(current is None or current == data, "conflicting destination")
             if current is None:
                 missing.append(name)
+        if self.images is not None:
+            def approve():
+                require(approved == self.authorize(), "approval changed")
+
+            self.images.publish(self, approve)
         for name in missing:
             require(approved == self.authorize(), "approval changed")
+            if self.images is not None:
+                self.images.verify()
             key = "PLUGIN_RETAIN_WRITE" if self.event == "push" else "PLUGIN_RELEASE_WRITE"
             credential = base64.b64encode((self.owner + ":" + os.environ[key]).encode()).decode()
             request(self.gitea, target + name, data=files[name], auth="Basic " + credential)
@@ -300,6 +313,9 @@ class Publisher:
         for name, data in files.items():
             require(request(self.gitea, target + name) == data, "download verification failed")
         require(approved == self.authorize(), "approval changed")
+        if self.images is not None:
+            self.images.verify()
+            self.images.report()
         print(f"AQK8_PACKAGES=PASS EVENT={self.event} PRODUCER={number}.{attempt} SHA256={digest}")
 
 
@@ -307,13 +323,18 @@ if __name__ == "__main__":
     try:
         # The isolated installation supplies its own policy. Never import code or policy from the workspace.
         require(sys.flags.isolated and len(sys.argv) == 1, "isolated plugin required")
-        policy = json.loads(Path(__file__).resolve().with_name("publisher.json").read_bytes())
+        install = Path(__file__).resolve().parent
+        sys.path.insert(0, str(install))
+        sys.modules["aqk8_release"] = sys.modules[__name__]
+        from aqk9_release import Images
+        policy = json.loads((install / "publisher.json").read_bytes())
         event = os.environ["CI_PIPELINE_EVENT"]
         require(os.environ["CI_REPO"] == policy["repository"], "wrong repository")
         require((event == "push" and "PLUGIN_RELEASE_WRITE" not in os.environ and "PLUGIN_PROTECTION_READ" not in os.environ)
                 or (event == "tag" and "PLUGIN_RETAIN_WRITE" not in os.environ), "invalid credential boundary")
         Publisher(policy, event, int(os.environ["CI_PIPELINE_NUMBER"]),
-                  int(os.environ.get("CI_PIPELINE_RERUNS") or "0"), os.environ["CI_COMMIT_SHA"]).execute()
+                  int(os.environ.get("CI_PIPELINE_RERUNS") or "0"), os.environ["CI_COMMIT_SHA"],
+                  Images(policy, install / "arm64-acceptance.json")).execute()
     except Refused as exc:
         sys.exit(f"AQK8_PACKAGES=FAIL ({exc})")
     except Exception as exc:
