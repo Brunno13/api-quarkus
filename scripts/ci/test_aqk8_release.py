@@ -85,9 +85,9 @@ class ReleaseTest(unittest.TestCase):
         self.tag = dict(name="v1.0.0", commit={"sha": SHA})
         self.identity = dict(serviceName="demo", projectVersion=VERSION)
         line = self.http_line(self.inventory)
-        self.logs = [dict(step_id=4, data=base64.b64encode(s.encode()).decode()) for s in ("ready", line)]
+        self.logs = [dict(step_id=4, type=0, data=base64.b64encode(s.encode()).decode()) for s in ("ready", line)]
         self.build["children"][1]["finished"] = self.now - 400
-        self.packaged = [dict(step_id=2, data=self.package_line(self.inventory))]
+        self.packaged = [dict(step_id=2, type=0, data=self.package_line(self.inventory))]
         self.promote = release.Publisher(POLICY, "tag", 43, 0, SHA)
         self.break_at = self.corrupt = None
 
@@ -208,6 +208,39 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "package and HTTP test disagree"):
             self.promote.execute()
         self.assertFalse(self.writes)
+
+    def test_real_log_record_types_and_null_payload(self):
+        self.packaged.extend([dict(step_id=2, type=2, data=None),
+                              dict(step_id=2, type=3, data=None),
+                              dict(step_id=2, type=4, data=None),
+                              dict(step_id=2, type=0, data=None)])
+        self.logs.append(dict(step_id=4, type=2, data=None))
+        self.promote.execute()
+        self.assertEqual(len(self.writes), 3)
+
+    def test_control_records_cannot_supply_proof(self):
+        for kind in (2, 3, 4):
+            with self.subTest(kind=kind), patch.dict(self.packaged[0], {"type": kind}):
+                with self.assertRaisesRegex(release.Refused, "package and HTTP test disagree"):
+                    self.promote.execute()
+            self.assertFalse(self.writes)
+
+    def test_invalid_log_record_fails_before_writing(self):
+        for record in (dict(step_id=99, type=2, data=None),
+                       dict(step_id=2, type=99, data=None),
+                       dict(step_id=2, type=True, data=None),
+                       dict(step_id=2, type=0, data=123),
+                       dict(step_id=2, type=0),
+                       dict(step_id=2, type=0, data="!invalid!"),
+                       dict(step_id=2, type=1, data="/w==")):
+            with self.subTest(record=record):
+                self.packaged.append(record)
+                try:
+                    with self.assertRaises(release.Refused):
+                        self.promote.execute()
+                    self.assertFalse(self.writes)
+                finally:
+                    self.packaged.pop()
 
     def test_missing_proof_and_expiration(self):
         for attr in ("rules", "logs", "statuses", "packaged"):

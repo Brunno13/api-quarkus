@@ -1,11 +1,35 @@
 # JVM package publication
 
-The repository runs offline publication tests in `build-jvm`. Registry writes
-are disabled by default. Do not expose a package writer to checkout commands.
-The optional [activation patch](enable-jvm-publication.patch) modifies only the
-existing wake and JVM workflows. It contains placeholder plugin references.
+The repository runs offline publication tests in `build-jvm` on pull requests
+and enables candidate retention on protected main pushes. Stable promotion is
+not enabled. The optional [promotion patch](enable-jvm-publication.patch) is
+an installation template, not a ready-to-run release configuration.
 
-## Trust boundary
+### Current installation model
+
+Candidate retention uses an administrator-installed local publisher image with
+`pull: false` and the existing package-writing secret `gitea_registry_token`.
+The image must contain the reviewed publisher and a separately installed policy.
+Do not execute checkout commands in the publisher step or mount the Docker
+socket. Verify the exact local image ID and publisher/policy hashes at installation.
+A local image tag is not an immutable registry digest.
+
+This is an explicitly accepted administrative-trust model, not independent
+credential isolation. Require protected main merges, human review, protected
+release tags and an administrator-controlled webhook reference filter. Do not
+allow publication secrets in pull requests. A webhook filter does not cover
+other repositories, API triggers or pipeline restarts; an unrestricted global
+package writer may affect other packages belonging to the same owner. Workflow
+conditions and a separate image do not establish a security boundary against
+someone who controls CI configuration. Stronger external enforcement and
+credential isolation remain separate infrastructure work. Do not treat this
+model as suitable for untrusted contributors or shared runners without review.
+
+Forks must configure their own publisher image and policy, runner and secret,
+or remove the retention step before enabling CI. Never copy credentials or
+private installation details into Git.
+
+## Target trust boundary for stronger isolation and stable promotion
 
 Install the reviewed [publisher](../scripts/ci/aqk8_release.py) independently of
 the checkout on an isolated publisher runtime. Use Python 3.11 or later with
@@ -34,6 +58,10 @@ logs, repository identity, commit statuses, packages and owner visibility
 must work from this installation. Check certificate trust and clock sync.
 Private forks need a separate read policy before enabling publication.
 
+The following stricter installation requirements remain the target for independent
+isolation. Stable promotion is deliberately disabled pending separate review of
+its credential and tag-policy access. Do not apply the optional patch as-is.
+
 1. Confirm all ten PR checks are required on the protected `main`. Configure a
    single [protected tag rule](https://docs.gitea.com/usage/access-control/protected-tags/)
    for `v*` with the exact allowed user list and no teams. The publisher rejects
@@ -55,13 +83,16 @@ Private forks need a separate read policy before enabling publication.
    any unrestricted writer available to arbitrary checkout code before activation.
    Audit organization and global secrets too. Never copy a registry token into Git.
 4. Run `git apply --check docs/enable-jvm-publication.patch` on a disposable
-   branch. Apply the patch there, replace both placeholders with the reviewed
-   immutable references, and validate the resulting configuration and filters.
+   branch. Review the existing retention configuration against the target
+   isolation policy, replace the promotion placeholder with the reviewed
+   immutable reference, and validate the resulting configuration and filters.
    Confirm that PRs, ordinary branch pushes and unauthorized tags cannot obtain
    the release credential. A YAML event filter alone cannot provide this proof.
    Keep activation and creation of the first release tag separately authorized.
 
 ## Events and evidence
+
+The release-tag row describes the planned promotion operation, not an active workflow.
 
 | Event | Operation |
 | --- | --- |

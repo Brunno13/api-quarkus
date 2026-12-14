@@ -55,6 +55,9 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [x] Previously validated external RSA 3072 JWT verification in a `prod` JVM smoke test (before production login existed): `/status` 200, mock `/auth/login` 404, protected endpoint without JWT 401, valid USER JWT 403, and tampered JWT 401.
 - [x] Generated a **Linux ARM64 Native Image** with Mandrel 25 via QEMU, then validated startup, `/status`, `/q/health`, and MongoDB connections in a **JVM-free UBI Micro** container.
 - [x] Built the ARM64 Docker image with `Dockerfile.native-arm64`; verified the packaged binary matches the compiled executable by SHA-256.
+- [x] Define and validate a public [template identity manifest](template/identity.json).
+- [x] Check project consistency and preview fork identity changes with `--check`.
+- [x] Apply repeatable fork configuration with `--apply`.
 
 ### 🔜 Next Steps
 
@@ -63,9 +66,6 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - [ ] Establish secure production MongoDB configuration and extend persistence coverage as new use cases require it (including update/delete if added).
 - [ ] Validate repository CRUD through the deployed Native Image and on the physical ARM64 target.
 - [ ] Maintain and periodically review the enforced PR quality/security baselines, thresholds, scanner versions, and exception policies as the starter grows; add focused regression tests when a gate changes.
-- [x] Define and validate a public [template identity manifest](template/identity.json).
-- [x] Check project consistency and preview fork identity changes with `--check`.
-- [x] Apply repeatable fork configuration with `--apply`.
 - [ ] Complete refresh-token rotation, revocation/logout, session controls, abuse monitoring and additional negative security tests.
 - [ ] Validate secret distribution, clock synchronization and trusted-proxy client IP handling in the intended deployment topology. The limiter supports scheduled HMAC rotation per window.
 - [ ] Extend the existing self-hosted Woodpecker PR pipelines with target-platform OCI image publication, release automation, and deploy smoke tests.
@@ -697,7 +697,9 @@ login errors, cache headers and rate limiting with `Retry-After`.
 An unsuccessful test fails `build-jvm` and therefore `quality-summary`. A successful
 run writes `build/e2e-result.json` alongside the artifacts directory, with the
 candidate metadata and `httpE2e` set to `passed`. This file is workspace evidence.
-No package is uploaded. Before promoting a candidate, verify the trusted push
+The retention step uploads the tested archive, checksum and HTTP evidence on
+protected main pushes when the publisher installation is configured. Before
+promoting a candidate, verify the trusted push
 results and the digest of the exact tested archive. A rebuilt archive may differ.
 For a failed run, use the reported phase to diagnose the problem and retry in a
 fresh workspace with a new disposable service. Never print the child process log.
@@ -706,8 +708,10 @@ fresh workspace with a new disposable service. Never print the child process log
 
 The [publication guide](docs/jvm-publication.md) covers isolated candidate
 retention, protected release tags, exact producer verification and recovery.
-The checked-in workflow runs offline policy tests with no package credentials.
-Registry writes require separate activation after verifying the installation.
+Pull requests run offline policy tests with no package credentials. Candidate
+retention requires an administrator-installed publisher and package-writing
+secret. Stable promotion is disabled. See the guide for the current
+administrative-trust model, its limits and fork configuration.
 Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---
