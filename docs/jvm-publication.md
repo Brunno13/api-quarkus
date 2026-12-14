@@ -1,14 +1,19 @@
 # JVM package publication
 
 The repository runs offline publication tests in `build-jvm` on pull requests
-and enables candidate retention on protected main pushes. Stable promotion is
-not enabled. The optional [promotion patch](enable-jvm-publication.patch) is
-an installation template, not a ready-to-run release configuration.
+and retains candidates on protected main pushes. The tag workflow is configured
+to promote an eligible stable candidate without recompiling it. The first stable
+publication requires a separately authorized operational validation.
 
 ### Current installation model
 
-Candidate retention uses an administrator-installed local publisher image with
+Retention and promotion use the same administrator-installed local publisher image with
 `pull: false` and the existing package-writing secret `gitea_registry_token`.
+Promotion also requires the repository-scoped `aqk_tag_policy_read` secret with
+Gitea repository read access, limited to public repositories where supported.
+Restrict this secret to the publisher image and the Tag event; never use it
+for pull requests or ordinary build steps. The writer is reused for both
+operations, but each step receives only its own writer setting.
 The image must contain the reviewed publisher and a separately installed policy.
 Do not execute checkout commands in the publisher step or mount the Docker
 socket. Verify the exact local image ID and publisher/policy hashes at installation.
@@ -26,10 +31,10 @@ credential isolation remain separate infrastructure work. Do not treat this
 model as suitable for untrusted contributors or shared runners without review.
 
 Forks must configure their own publisher image and policy, runner and secret,
-or remove the retention step before enabling CI. Never copy credentials or
+or disable retention and promotion before enabling CI. Never copy credentials or
 private installation details into Git.
 
-## Target trust boundary for stronger isolation and stable promotion
+## Publisher installation and tag policy
 
 Install the reviewed [publisher](../scripts/ci/aqk8_release.py) independently of
 the checkout on an isolated publisher runtime. Use Python 3.11 or later with
@@ -58,41 +63,35 @@ logs, repository identity, commit statuses, packages and owner visibility
 must work from this installation. Check certificate trust and clock sync.
 Private forks need a separate read policy before enabling publication.
 
-The following stricter installation requirements remain the target for independent
-isolation. Stable promotion is deliberately disabled pending separate review of
-its credential and tag-policy access. Do not apply the optional patch as-is.
+Confirm all ten PR checks are required on the protected `main`. Configure a
+single [protected tag rule](https://docs.gitea.com/usage/access-control/protected-tags/)
+for `v*` with the exact allowed user list and no teams. The publisher rejects
+additional or ambiguous rules, edits after the trigger and unauthorized senders.
+Never remove unrelated protections to enable this configuration. Confirm that
+the read-only token can read the actual rule without granting repository writes
+or administrative API scope. Keep tag creation a separate human authorization,
+after the main producer has finished successfully and its retained bytes have
+been independently checked.
 
-1. Confirm all ten PR checks are required on the protected `main`. Configure a
-   single [protected tag rule](https://docs.gitea.com/usage/access-control/protected-tags/)
-   for `v*` with the exact allowed user list and no teams. The publisher rejects
-   additional or ambiguous rules, edits after the trigger and unauthorized senders.
-   Never remove unrelated protections to enable this example. Adapt and review
-   the policy first if your repository uses multiple rules.
-2. Install two immutable plugin identities, one per operation. Pin both on the
-   runner and in the [Woodpecker secret filters](https://woodpecker-ci.org/docs/usage/secrets/).
-   Match the exact repository, event and plugin. Enforce the source ref and
-   reviewed configuration outside the checkout. Prevent overrides of commands,
-   entrypoints, environment, mounts, plugin identity and runner selection.
-   Do not enable the patch if the installation cannot enforce these restrictions.
-3. Scope `aqk_retention_only` to the retention plugin on protected main pushes.
-   Scope `aqk_release_only` and the read-only `aqk_tag_policy_read` to the
-   promotion plugin on protected tags. The first two use Gitea package write
-   access for the configured owner. The third reads repository tag protection.
-   Separate package names under a single owner do not isolate write access.
-   Enforce destination restrictions in the trusted plugin or gateway. Revoke
-   any unrestricted writer available to arbitrary checkout code before activation.
-   Audit organization and global secrets too. Never copy a registry token into Git.
-4. Run `git apply --check docs/enable-jvm-publication.patch` on a disposable
-   branch. Review the existing retention configuration against the target
-   isolation policy, replace the promotion placeholder with the reviewed
-   immutable reference, and validate the resulting configuration and filters.
-   Confirm that PRs, ordinary branch pushes and unauthorized tags cannot obtain
-   the release credential. A YAML event filter alone cannot provide this proof.
-   Keep activation and creation of the first release tag separately authorized.
+## Target trust boundary for stronger isolation
+
+Independent enforcement is deferred infrastructure work, not a property of the
+current administrative-trust installation. The target remains to:
+
+- Install immutable publisher identities and enforce the repository, event,
+  reference, configuration and runner outside the checkout. Prevent overrides
+  of commands, entrypoints, environment, mounts and plugin identity.
+- Separate and minimize the writer credentials for retention and promotion,
+  restrict their destinations, and audit organization and global secrets.
+  Separate package names under a single owner do not isolate write access.
+- Validate secret filters and alternate execution paths with disposable
+  credentials before declaring independent isolation complete. A YAML event
+  filter or a local image tag alone cannot establish this proof.
 
 ## Events and evidence
 
-The release-tag row describes the planned promotion operation, not an active workflow.
+The release-tag workflow runs only wake and promotion (plus the normal checkout);
+no JVM build, tests or MongoDB service are scheduled for the tag.
 
 | Event | Operation |
 | --- | --- |

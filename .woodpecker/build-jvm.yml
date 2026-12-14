@@ -1,4 +1,4 @@
-# Validate candidates and retain tested main builds. See docs/jvm-publication.md.
+# Validate, retain and promote tested JVM candidates. See docs/jvm-publication.md.
 labels:
   platform: linux/amd64
   role: build-linux
@@ -11,6 +11,8 @@ when:
     branch: main
   - event: push
     branch: main
+  - event: tag
+    ref: refs/tags/v*
 
 # This service lives in the build workflow's own network, separate from integration-mongodb.
 services:
@@ -31,6 +33,9 @@ services:
 
 steps:
   - name: build-fast-jar
+    when:
+      - event: [pull_request, push]
+        branch: main
     image: eclipse-temurin:21-jdk
     pull: false
     commands:
@@ -43,6 +48,9 @@ steps:
       - java -cp 'build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' scripts/ci/AqkHttpE2e.java --self-test
 
   - name: verify-and-package
+    when:
+      - event: [pull_request, push]
+        branch: main
     image: python:3.13-bookworm
     pull: false
     commands:
@@ -77,3 +85,15 @@ steps:
     settings:
       retain_write:
         from_secret: gitea_registry_token
+
+  - name: promote-release
+    image: aqk-jvm-publisher:a1497ce
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      release_write:
+        from_secret: gitea_registry_token
+      protection_read:
+        from_secret: aqk_tag_policy_read
