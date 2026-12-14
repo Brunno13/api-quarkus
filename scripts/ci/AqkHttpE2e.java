@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
@@ -187,8 +188,10 @@ class AqkHttpE2e {
         return process.start();
     }
 
+    Duration requestTimeout() { return Duration.ofSeconds(8); }
+
     HttpResponse<String> request(String path, String body, String token) throws Exception {
-        var builder = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(8))
+        var builder = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(requestTimeout())
                 .header("Accept", "application/json");
         if (body != null) builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
         if (token != null) builder.header("Authorization", "Bearer " + token);
@@ -203,9 +206,9 @@ class AqkHttpE2e {
         return JSON.readTree(response.body());
     }
 
-    void ready(Process api, String service) throws Exception {
-        long end = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-        while (System.nanoTime() < end && api.isAlive()) {
+    void ready(BooleanSupplier alive, String service, Duration timeout) throws Exception {
+        long end = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < end && alive.getAsBoolean()) {
             try {
                 var response = request("/q/health/ready", null, null);
                 if (response.statusCode() != 503) {
@@ -248,11 +251,13 @@ class AqkHttpE2e {
                 case 400 -> "Bad Request";
                 case 401 -> "Unauthorized";
                 case 429 -> "Too Many Requests";
+                case 500 -> "Internal Server Error";
                 default -> throw new IllegalStateException();
             };
             String detail = switch (code) {
                 case 400 -> "Invalid login request";
                 case 401 -> "Invalid credentials";
+                case 500 -> "Login processing failed";
                 default -> "Too many login attempts";
             };
             check(result.equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
@@ -266,6 +271,10 @@ class AqkHttpE2e {
     }
 
     String authenticate(Account account) throws Exception {
+        return authenticate(account, keys);
+    }
+
+    String authenticate(Account account, KeyPair signer) throws Exception {
         var body = login(account.email(), account.password(), 200);
         check(body.size() == 4 && "Bearer".equals(body.path("tokenType").textValue())
                 && body.path("expiresIn").intValue() == 900);
@@ -276,12 +285,12 @@ class AqkHttpE2e {
         check(parts.length == 3);
         var decoder = Base64.getUrlDecoder();
         var verifier = Signature.getInstance("SHA256withRSA");
-        verifier.initVerify(keys.getPublic());
+        verifier.initVerify(signer.getPublic());
         verifier.update((parts[0] + "." + parts[1]).getBytes(US_ASCII));
         check(verifier.verify(decoder.decode(parts[2])));
         var header = JSON.readTree(decoder.decode(parts[0]));
         String kid = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                MessageDigest.getInstance("SHA-256").digest(keys.getPublic().getEncoded()));
+                MessageDigest.getInstance("SHA-256").digest(signer.getPublic().getEncoded()));
         check("RS256".equals(header.path("alg").textValue()) && kid.equals(header.path("kid").textValue()));
         var claims = JSON.readTree(decoder.decode(parts[1]));
         long issued = claims.path("iat").longValue();
@@ -294,15 +303,12 @@ class AqkHttpE2e {
         return jwt;
     }
 
-    void exercise(Process api, String service) throws Exception {
-        phase = "readiness";
-        ready(api, service);
-        System.out.println("AQK8_HTTP_HEALTH_IDENTITY=PASS");
+    String exercise(String prefix, int marginSeconds) throws Exception {
         phase = "login-400";
         login("", wrong, 400);
         // Keep the two admissions and the blocked request in one fixed window.
         long remaining = 300 - Instant.now().getEpochSecond() % 300;
-        if (remaining <= 15) Thread.sleep((remaining + 1) * 1000);
+        if (remaining <= marginSeconds) Thread.sleep((remaining + 1) * 1000);
         phase = "login-401";
         login(admin.email(), wrong, 401);
         phase = "admin-jwt";
@@ -311,7 +317,7 @@ class AqkHttpE2e {
         login(admin.email(), admin.password(), 429);
         phase = "user-jwt";
         String userToken = authenticate(user);
-        System.out.println("AQK8_HTTP_LOGIN_JWT_RATE_LIMIT=PASS");
+        System.out.println(prefix + "_HTTP_LOGIN_JWT_RATE_LIMIT=PASS");
         String path = "/users/" + user.id();
         phase = "anonymous-401";
         var anonymous = request(path, null, null);
@@ -323,8 +329,7 @@ class AqkHttpE2e {
         phase = "admin-200";
         var found = json(request(path, null, adminToken), 200);
         check(found.equals(JSON.valueToTree(Map.of("id", user.id(), "name", user.role(), "email", user.email()))));
-        check(api.isAlive());
-        System.out.println("AQK8_HTTP_RBAC=PASS");
+        return adminToken;
     }
 
     void checkLog(String log) {
@@ -356,7 +361,12 @@ class AqkHttpE2e {
             checkExtraction(manifest);
             Process api = start(tmp, log, database);
             try {
-                exercise(api, manifest.path("serviceName").asText());
+                phase = "readiness";
+                ready(api::isAlive, manifest.path("serviceName").asText(), Duration.ofSeconds(60));
+                System.out.println("AQK8_HTTP_HEALTH_IDENTITY=PASS");
+                exercise("AQK8", 15);
+                check(api.isAlive());
+                System.out.println("AQK8_HTTP_RBAC=PASS");
                 phase = "persisted-limiter";
                 check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
             } finally {
