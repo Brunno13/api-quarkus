@@ -95,15 +95,32 @@ class Lab:
 
     def cleanup(self):
         # Only resources created by this invocation, matched by ID and an unpredictable label.
+        errors = 0
+        residual = False
         for cid in reversed(self.ids.copy()):
-            if self.docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid,
-                           "--filter", "label=" + self.label) == cid:
-                self.docker("rm", "-fv", cid)
-        if self.net_id and self.docker("network", "ls", "-q", "--no-trunc",
-                                        "--filter", "label=" + self.label) == self.net_id:
-            self.docker("network", "rm", self.net_id)
+            try:
+                if self.docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid,
+                               "--filter", "label=" + self.label) == cid:
+                    self.docker("rm", "-fv", cid)
+            except Exception:
+                errors += 1
+        try:
+            if self.net_id and self.docker("network", "ls", "-q", "--no-trunc",
+                                            "--filter", "label=" + self.label) == self.net_id:
+                self.docker("network", "rm", self.net_id)
+        except Exception:
+            errors += 1
+        # Inspect every resource class even if a prior removal or query failed.
         for command in (["ps", "-aq"], ["network", "ls", "-q"], ["volume", "ls", "-q"]):
-            require(not self.docker(*command, "--filter", "label=" + self.label), "residual")
+            try:
+                if self.docker(*command, "--filter", "label=" + self.label):
+                    residual = True
+            except Exception:
+                errors += 1
+        if errors:
+            report(f"CLEANUP_ERRORS={errors}")
+        require(not residual, "residual")
+        require(not errors, "cleanup_failed")
         report("CLEANUP_PASS")
 
     def mongo(self):

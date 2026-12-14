@@ -1,7 +1,7 @@
 {
   "serviceName": "api-quarkus",
   "gradleGroup": "br.com.brunno",
-  "projectVersion": "1.0.0",
+  "projectVersion": "1.1.0",
   "basePackage": "br.com.brunno",
   "openApiTitle": "API Quarkus Kotlin",
   "openApiVersion": "0.1.0",

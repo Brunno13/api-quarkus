@@ -58,8 +58,18 @@ persistence after a supervised reboot.
 
 The three same-path binds are `/var/run/docker.sock`, `/var/tmp/aqk-oci` and
 `/dev/shm/aqk-oci`. Reserve both directories for the worker, owned by root
-without group or other write permissions. Verify the tmpfs directory after
-boot. The preflight checks visibility with an offline ARM64 marker copy.
+without group or other write permissions. For the volatile `/dev/shm/aqk-oci`
+path, install the reviewed [tmpfiles rule](../tools/oci-worker/aqk-oci.conf)
+as `/etc/tmpfiles.d/aqk-oci.conf` (root:root, 0644) during an authorized idle
+window. First verify that `/dev/shm` is tmpfs, the destination is not a link,
+there is no conflicting tmpfiles rule, and any existing directory is owned
+by root and contains no active lab resources. Refuse unexpected state.
+Apply only this rule using `sudo systemd-tmpfiles --create /etc/tmpfiles.d/aqk-oci.conf`.
+Verify a real directory with root:root, mode 0700, and tmpfs backing. The
+existing systemd-tmpfiles boot mechanism recreates it at normal startup;
+confirm automatic recreation on the next ordinary boot. Do not restart
+services, change the Energy Manager or request an extra reboot for this rule.
+The preflight checks visibility with an offline ARM64 marker copy.
 Keep the agent at one concurrent workflow initially. A nonblocking directory
 lock rejects overlapping OCI builds. Budget four CPUs, 5 GiB of memory and
 6 GiB including swap for Mandrel. Check disk headroom for both workspaces,

@@ -96,6 +96,37 @@ class LabTest(unittest.TestCase):
             self.lab.cleanup()
         self.assertNotIn("CLEANUP_PASS", self.output.getvalue())
 
+    def test_cleanup_continues_after_removal_failure(self):
+        other = "4" * 64
+        self.lab.ids = [other, CONTAINER]
+        self.lab.net_id = NETWORK
+        self.lab.docker.side_effect = [CONTAINER, RuntimeError("private detail"),
+                                       other, "", NETWORK, "", CONTAINER, "", ""]
+        with self.assertRaisesRegex(RuntimeError, "residual"):
+            self.lab.cleanup()
+        self.lab.docker.assert_any_call("rm", "-fv", other)
+        self.lab.docker.assert_any_call("network", "rm", NETWORK)
+        self.lab.docker.assert_any_call("volume", "ls", "-q", "--filter", "label=" + self.lab.label)
+        self.assertNotIn("private detail", self.output.getvalue())
+        self.assertNotIn("CLEANUP_PASS", self.output.getvalue())
+
+    def test_cleanup_continues_after_query_failure_and_fails_closed(self):
+        other = "4" * 64
+        self.lab.ids = [other, CONTAINER]
+        self.lab.net_id = NETWORK
+        self.lab.docker.side_effect = [RuntimeError("ownership query failed"), other, "",
+                                       NETWORK, RuntimeError("network removal failed"),
+                                       RuntimeError("residual query failed"), "", ""]
+        with self.assertRaisesRegex(RuntimeError, "cleanup_failed"):
+            self.lab.cleanup()
+        self.lab.docker.assert_any_call("rm", "-fv", other)
+        self.lab.docker.assert_any_call("network", "rm", NETWORK)
+        self.lab.docker.assert_any_call("volume", "ls", "-q", "--filter", "label=" + self.lab.label)
+        self.lab.docker.assert_any_call("network", "ls", "-q", "--filter", "label=" + self.lab.label)
+        self.assertFalse(any(c.args == ("rm", "-fv", CONTAINER) for c in self.lab.docker.call_args_list))
+        self.assertIn("CLEANUP_ERRORS=3", self.output.getvalue())
+        self.assertNotIn("CLEANUP_PASS", self.output.getvalue())
+
     def test_unexpected_probe_output_is_never_printed(self):
         probe = Mock(stdout=io.BytesIO(b"raw application output\nAQK9_untrusted details\n"))
         with self.assertRaisesRegex(RuntimeError, "unexpected_probe_event"):
