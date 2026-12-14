@@ -88,7 +88,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 | Testing | JUnit 5, Quarkus Test, REST Assured, test-security, ArchUnit 1.5.1, JaCoCo | AQK-16 database-independent `clean check` PASS with architecture and coverage verification; dedicated MongoDB suites remain separate. Historical phase 2.14: **150/150** standard tests and **7/7** bootstrap MongoDB tests PASS |
 | Quality & Security | Spotless 8.10.4 / ktlint 1.8.0, Detekt, ArchUnit, PMD CPD 7.29.0, JaCoCo, Gitleaks, OpenGrep, Trivy | Enforced in existing Woodpecker PR checks; eight required contexts PASS at `223eccc` |
 | Native Image | Mandrel / GraalVM 25; Quarkus UBI9 Micro | Linux ARM64 build and JVM-free container tested; native x86-64 planned |
-| CI/CD & Delivery | Self-hosted Woodpecker CI, Docker / OCI | PR quality/security and consolidated checks operational; ARM64 Dockerfile validated; image publication, release and deployment automation pending |
+| CI/CD & Delivery | Self-hosted Woodpecker CI, Docker / OCI | PR quality/security and consolidated checks operational; ARM64 Dockerfile validated; JVM candidate retention and protected-tag promotion configured; OCI image publication and deployment automation pending |
 
 Version numbers are declared in the Gradle wrapper, plugins, and Quarkus platform properties; those files remain the source of truth for future forks.
 
@@ -628,7 +628,7 @@ Woodpecker (self-hosted build infrastructure)
 Gitea required checks / merge review
 ```
 
-The production release path is **not** yet automated. Target-platform OCI image publication, a fresh ARM64 Native Image build with the newest authentication features, native x86-64 compilation, deployment and runtime smoke tests remain future work. Compilation and scanning belong on build runners, not runtime nodes. The existing ARM64 Dockerfile and earlier JVM-free Native Image runtime smoke tests remain independently validated foundation milestones; they do not mean the current application is production-deployed.
+The production OCI delivery and deployment path is **not** yet automated. Target-platform OCI image publication, a fresh ARM64 Native Image build with the newest authentication features, native x86-64 compilation, deployment and runtime smoke tests remain future work. Compilation and scanning belong on build runners, not runtime nodes. The existing ARM64 Dockerfile and earlier JVM-free Native Image runtime smoke tests remain independently validated foundation milestones; they do not mean the current application is production-deployed.
 
 ### JVM build candidates
 
@@ -706,11 +706,13 @@ fresh workspace with a new disposable service. Never print the child process log
 
 ### JVM package promotion
 
-The [publication guide](docs/jvm-publication.md) covers isolated candidate
+The [publication guide](docs/jvm-publication.md) covers candidate
 retention, protected release tags, exact producer verification and recovery.
 Pull requests run offline policy tests with no package credentials. Candidate
 retention requires an administrator-installed publisher and package-writing
-secret. Stable promotion is disabled. See the guide for the current
+secret. Protected release tags promote the exact retained JVM bytes, without
+recompilation, after verifying the producer and tag policy. The first stable
+publication requires operational validation. See the guide for the current
 administrative-trust model, its limits and fork configuration.
 Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 

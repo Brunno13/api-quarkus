@@ -13,6 +13,8 @@ when:
     branch: main
   - event: push
     branch: main
+  - event: tag
+    ref: refs/tags/v*
 
 steps:
   - name: wake-docker-x86
