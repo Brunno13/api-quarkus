@@ -1,4 +1,4 @@
-# Validate, retain and promote tested JVM candidates. See docs/jvm-publication.md.
+# JVM and ARM64 delivery. See docs/jvm-publication.md and docs/oci-publication.md.
 labels:
   platform: linux/amd64
   role: build-linux
@@ -44,8 +44,10 @@ steps:
           --no-daemon --console=plain --no-parallel --max-workers=1 \
           '-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:-HeapDumpOnOutOfMemoryError' \
           -Pkotlin.compiler.execution.strategy=in-process
-      - bash ./gradlew clean quarkusBuild --no-build-cache --no-daemon --console=plain --max-workers=2 -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
-      - java -cp 'build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' scripts/ci/AqkHttpE2e.java --self-test
+      # Compile the separate native smoke tests here. Execution requires a running ARM64 application.
+      - bash ./gradlew clean compileNative-testKotlin quarkusBuild --no-build-cache --no-daemon --console=plain --max-workers=2 -Dquarkus.profile=prod -Dquarkus.package.jar.type=fast-jar
+      - javac -proc:none -cp 'build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' -d build/http-tests scripts/ci/AqkHttpE2e.java scripts/ci/AqkOciE2e.java
+      - java -cp 'build/http-tests:build/quarkus-app/lib/boot/*:build/quarkus-app/lib/main/*' AqkHttpE2e --self-test
 
   - name: verify-and-package
     when:
@@ -56,6 +58,9 @@ steps:
     commands:
       - python3 -B scripts/ci/test_aqk8_jvm.py
       - python3 -B scripts/ci/test_aqk8_release.py
+      - python3 -B scripts/ci/test_aqk9_oci_e2e.py
+      - python3 -B scripts/ci/test_aqk9_release.py
+      - python3 -B scripts/ci/test_aqk9_worker.py
       - python3 -B scripts/ci/aqk8_jvm.py
 
   - name: prepare-http-e2e
@@ -76,8 +81,45 @@ steps:
     commands:
       - bash scripts/ci/aqk8_mongodb.sh http-e2e
 
+  - name: prepare-oci-workspace
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: push
+        branch: main
+    commands:
+      - python3 -B scripts/ci/aqk9_build.py prepare
+
+  - name: prepare-native-sources
+    image: eclipse-temurin:21-jdk
+    pull: false
+    when:
+      - event: push
+        branch: main
+    commands:
+      - |
+        cd build/oci-source
+        bash ./gradlew quarkusBuild --no-build-cache --no-daemon --console=plain --max-workers=2 \
+          -Dquarkus.profile=prod -Dquarkus.package.jar.enabled=false \
+          -Dquarkus.native.enabled=true -Dquarkus.native.sources-only=true \
+          -Dquarkus.native.container-build=true \
+          -Dquarkus.native.builder-image=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:321e89a847d419f671c2ccab0ec572262ef48858cfb72174f18d2e0bc01e1a20
+
+  # Administrative access is limited to the installed worker in this workflow.
+  # Keep checkout commands and publication credentials out of this step.
+  - name: build-oci-arm64
+    image: aqk-oci-worker:2.20
+    pull: false
+    when:
+      - event: push
+        branch: main
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/tmp/aqk-oci:/var/tmp/aqk-oci
+      - /dev/shm/aqk-oci:/dev/shm/aqk-oci
+
   - name: retain-candidate
-    image: aqk-jvm-publisher:a1497ce
+    image: aqk-release-publisher:2.20
     pull: false
     when:
       - event: push
@@ -87,7 +129,7 @@ steps:
         from_secret: gitea_registry_token
 
   - name: promote-release
-    image: aqk-jvm-publisher:a1497ce
+    image: aqk-release-publisher:2.20
     pull: false
     when:
       - event: tag
