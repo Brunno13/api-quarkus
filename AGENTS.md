@@ -10,7 +10,9 @@ poder escolher sua identidade, banco, chaves e infraestrutura de entrega.
 - Comece com uma inspeção de leitura. Confira `git status -sb`, `git log -1`, o
   README e os arquivos e testes da funcionalidade. Preserve alterações locais.
 - No Gitea de origem autorizado, consulte a Wiki do projeto antes de planejar:
-  `Home`, `Base-de-Conhecimento` e `Metodologia-de-Desenvolvimento`. Use a cópia
+  `Home`, `Roadmap`, `Historico-de-Implementacao`, `Base-de-Conhecimento`,
+  `Metodologia-de-Desenvolvimento` e `Guia-Geral-de-Wikis-de-Projetos` (versão
+  vigente; a v1.1.0 introduziu métricas de duração). Use a cópia
   local sincronizada ou os endpoints `/api/v1/repos/{owner}/{repo}/wiki/pages`
   e `/api/v1/repos/{owner}/{repo}/wiki/page/{pageName}` (conteúdo `content_base64`).
   A Wiki é a fonte oficial
@@ -87,6 +89,40 @@ label observada. Se estiver ausente, divergente ou houver fases conflitantes,
 confira a chave e o vínculo e informe a pendência. Não altere labels manualmente
 para simular a transição. O estado aberto ou fechado da issue, por si só, não
 confirma a fase no Kaneo.
+
+## Encerramento documental e métricas de workflow
+
+- Siga a estrutura e o checklist de encerramento do Guia Geral de Wikis de
+  Projetos. A Home resume a última fase concluída; o Roadmap registra o plano,
+  o estado e os comparativos; o Histórico preserva decisões, tentativas,
+  incidentes e evidências; a Base registra fatos vigentes e a Metodologia,
+  as regras de trabalho. Não duplique o histórico na Home.
+- Quando houver histórico confiável, confirme a associação entre a fase e a
+  tarefa do Kaneo. Consulte métricas auditadas por canal autorizado ou solicite
+  o resultado ao responsável. Registre fonte e data da auditoria. Não deduza
+  tempos pelo número da issue, pela data do commit ou pelo total arredondado
+  da interface. Distinga fechamento da tarefa e conclusão integral da fase.
+- Registre seis campos no Roadmap e no Histórico: tempo em desenvolvimento,
+  em revisão, contabilizado, em pausa, intermediário em estado final e Cycle
+  Time. In Progress e In Review compõem o tempo contabilizado; To Do/Paused
+  após o primeiro início e Done intermediário não compõem esse total, mas
+  integram o Cycle Time até o Done final. Exclua a espera anterior ao início.
+  Use timestamps originais e arredonde somente na apresentação. Preserve
+  checkpoints anteriores ao atualizar métricas de tarefas reabertas.
+- Na Home, informe somente o tempo contabilizado e o Cycle Time da última
+  fase, quando disponíveis. Mantenha o comparativo consolidado no Roadmap.
+  A soma de durações pode incluir intervalos simultâneos; não representa
+  duração cronológica do projeto nem horas efetivamente trabalhadas.
+- Não invente métricas: campos sem evidência ficam vazios e zero só quando
+  comprovado. Registre eventual pendência documental sem bloquear merge,
+  release, deploy ou encerramento técnico por falta de métricas, salvo critério
+  de aceite explícito previamente aprovado. Não force transições nem exija
+  vínculo de toda atividade técnica a uma tarefa para produzir métricas.
+- A automação de apontamentos pertence à infraestrutura. Não execute, altere
+  ou administre o Time Tracker, não acesse suas credenciais e não crie, edite
+  ou apague Time Entries para ajustar métricas. Preserve registros manuais.
+  Em forks, siga o processo equivalente autorizado, se existente. A consulta
+  e atualização documental não ampliam permissões de escrita.
 
 ## Arquitetura e segurança
 
