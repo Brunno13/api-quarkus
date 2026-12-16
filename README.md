@@ -2,9 +2,11 @@
 
 Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Designed to be forked into independent production projects, with a feature-first modular monolith, clear architecture boundaries, environment-based configuration, and an incremental quality and security strategy.
 
-> **Current stage (December 2026):** Foundation validated on **Gradle 9.8.1**, **Quarkus 3.40.1 LTS**, **Kotlin 2.4.10**, and **Java 21**. The ADMIN-protected users API, BCrypt (cost 12), MongoDB repositories, migrations V001/V002, and one-time first-ADMIN bootstrap are implemented. Production `POST /auth/login` verifies persisted credentials, issues RS256 Bearer tokens, and now enforces **MongoDB-backed fixed-window rate limiting** by normalized identity and network origin (`429` with `Retry-After`); the `dev`/`test` mock remains separate. The phase 2.14 baseline passed **150 standard tests** and **seven dedicated MongoDB bootstrap integration tests**. On **2026-11-16**, the phase 2.15 `clean check` and `quarkusBuild` passed, as did separate private-network HTTP E2E tests for login, JWT/RBAC, `401`/`429`, HMAC/TTL counters and audited deletion of both disposable databases. The latest rate-limit MongoDB JUnit integration suite is separate from the default `check`. Both ARM64 variants passed isolated HTTP authentication tests under QEMU. Registry and physical ARM64 validation are pending. Automated key provisioning and rotation, recovery/refresh/revocation, and production deployment remain pending.
+> **Stable release `v1.1.0` (December 2026)** includes the Java 21 fast-jar and two `linux/arm64` OCI images, one running on the JVM and one built with Quarkus Native Image. Both images passed authentication and recovery checks on physical ARM64 hardware. The release promoted the verified candidates without rebuilding them.
 >
-> **AQK-8 CI update:** Woodpecker reports nine individual workflows and a consolidated result on pull requests to `main` and pushes to `main`. The [quality summary](#coverage--quality-gates) now includes disposable MongoDB integration tests and JVM candidate verification. Branch protection is configured separately in Gitea.
+> **Production validation** — The verified `v1.1.0` Native ARM64 image runs by digest in a private reference production deployment. Persistent MongoDB storage, TLS, external secrets, authenticated HTTP flows and operational monitoring have been validated. The JVM image was also validated as a fallback, including rollback to Native. Definitive backups and full disaster recovery remain outstanding.
+>
+> **CI and deployment** — Woodpecker reports nine individual workflows and a [quality summary](#coverage--quality-gates) on pull requests and pushes to `main`. Production deployment requires separate configuration and approval. Forks must configure their own runner, publisher and branch protection.
 
 ---
 
@@ -17,12 +19,13 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 - **REST & API Documentation:** Quarkus REST, Jackson, Bean Validation, OpenAPI / Swagger UI.
 - **Dependency Injection:** CDI / Arc with constructor-based dependencies.
 - **Persistence Foundation:** MongoDB Panache Kotlin, domain repository contracts, normalized e-mail addresses, and explicit versioned index migrations.
-- **User Administration API:** `GET /users/{id}` and `POST /users` with `ADMIN` authorization, use-case isolation, input validation, and HTTP 200/201/400/401/403/404/409 contracts.
+- **User Administration API:** `GET /users/{id}`, `POST /users` and `PUT /users/{id}/credentials` with `ADMIN` authorization, use-case isolation, input validation, and HTTP 200/201/204/400/401/403/404/409 contracts.
 - **Development Bootstrap:** Local Quarkus dev mode and current unit/API tests run without requiring Docker or a database.
 - **Authentication** uses a mock in `dev`/`test` and persisted MongoDB + BCrypt login in `prod`. Production issues bounded RS256 JWTs with an issuer, audience and key ID, supports staged RSA key rotation and enforces RBAC.
 - **Production Login Rate Limiting:** Shared MongoDB fixed-window quotas per normalized e-mail and network origin, HMAC-SHA256 pseudonymous keys, TTL cleanup, fail-closed admission and generic HTTP `429` / `Retry-After`.
 - **Enforced PR Quality & Security:** Self-hosted Woodpecker required checks for Spotless/ktlint, Detekt, ArchUnit architecture tests, JaCoCo line/branch coverage, PMD CPD Kotlin duplication, Gitleaks secret scanning, OpenGrep SAST, Trivy, and a fail-closed consolidated status. Standard `check` remains database-independent.
-- **Portable Delivery:** Validated Native Image for `linux/arm64` in a JVM-free OCI runtime. The joint publisher requires installation and operational validation. Deployment and native `linux/amd64` builds remain planned.
+- **Portable Delivery:** Distribute the complete `quarkus-app/` directory as a fast-jar archive, or pull the JVM or JVM-free Native image by digest on Linux ARM64.
+- **Production Operations:** Validated private deployment by digest, persistent MongoDB storage, external secrets, TLS and trusted-proxy handling, health/liveness/readiness, restricted access logging and external monitoring. Manual encrypted backups, isolated restoration, persistence after container recreation and same-release JVM fallback/Native rollback have been validated.
 
 ---
 
@@ -30,6 +33,8 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 ### ✅ Completed (validated checkpoints)
 
+- [x] **AQK-10 — Private production deployment (2026-12-16)** — Deployed the verified `v1.1.0` Native ARM64 image by digest without rebuilding. Validated persistent MongoDB storage, both migrations, external secrets, first-ADMIN bootstrap, HTTPS, trusted-proxy handling, authentication, RBAC, user creation, credential provisioning, rate limiting, container recreation, manual encrypted backups, isolated restoration, JVM fallback and rollback to Native. Readiness monitoring was configured and temporary validation resources were removed. The activity was closed with definitive backups and full disaster recovery explicitly deferred.
+- [x] **AQK-9 — ARM64 delivery (2026-12-15)** — All ten checks passed on the release commit. The JVM and Native images passed isolated HTTP tests under QEMU and on physical ARM64. The protected `v1.1.0` tag promoted the JVM package and both OCI manifests from the same build. The published package files and image digests matched the approved candidates.
 - [x] **AQK-16 — enforced quality, architecture, and security gates (2026-11-24):** Eight required Woodpecker PR status contexts (seven independent checks plus `quality-summary`) passed at restored commit `223eccc`. Added Spotless 8.10.4 / ktlint 1.8.0, seven ArchUnit 1.5.1 rules (`ARCH000`–`ARCH006`), PMD CPD 7.29.0 blocking Kotlin production duplications at **60 tokens** (73 files in the validated baseline), JaCoCo verification (**LINE ≥75%, BRANCH ≥68%**), and the existing Detekt/Gitleaks/OpenGrep/Trivy gates. Controlled regressions demonstrated blocking and recovery; temporary failure fixtures were reverted. The MongoDB integration suites and Native Image/release paths remain separate.
 - [x] **Phase 2.15 — production login rate limiting:** admission before BCrypt/JWT, configurable independent identity/origin quotas, shared atomic MongoDB counters with a TTL index and externally supplied HMAC-SHA256 key, generic `429` with `Retry-After`, and fail-closed store failures. Private Docker/MongoDB HTTP E2E validated both negative attempts and a real bootstrapped ADMIN login (200), JWT RS256 and RBAC, invalid password (401), identity/origin blocking (429), HMAC/TTL counter shape and audited cleanup of both disposable databases. `clean check`, `quarkusBuild` and whitespace validation passed on **2026-11-16**; tagged MongoDB JUnit tests remain a separate task.
 - [x] Implemented and validated a one-time first-ADMIN CLI: explicit database confirmation, hidden password input, `prod` profile, HTTP-disabled command-mode artifact, and permanent MongoDB `_id` reservation with journal-acknowledged credential storage. **150/150** standard tests and **7/7** dedicated MongoDB bootstrap integration tests passed. Separate disposable-container E2E validated creation of the ADMIN, rejection of a second attempt without data changes, persisted ADMIN login (200), RS256 JWT signature and ADMIN authorization (200), rejected missing token and bad password (401), and audited database cleanup.
@@ -61,16 +66,31 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 ### 🔜 Next Steps
 
-- [ ] Automate JWT key provisioning and rotation per environment and validate deployed secrets management. The API supports staged rotation using externally mounted keys.
+#### Planned delivery phases
+
+- [ ] **AQK-11 — API + Flutter authentication (2.22):** Integrate real login, define the refresh-token contract, implement rotation and replay protection, validate secure client-side token storage (Keychain/Keystore), and run joint negative and end-to-end tests.
+- [ ] **AQK-12 — Account, profile and avatar (2.23):** Implement authenticated self-profile retrieval and editing, configurable avatar storage, access control, file validation and removal, Flutter integration and end-to-end tests.
+- [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, logout, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
+- [ ] **AQK-14 — End-to-end reusable templates (2.25):** Validate the integrated API and Flutter templates, including fork identity, authentication, profile management, OpenAPI contracts, CI/CD and deployment.
+
+#### Outstanding improvements and operational follow-ups
+
+These items are not additional authorized delivery phases or a prescribed implementation order.
+
 - [ ] Implement self-service credential recovery. For first-ADMIN incidents, follow the [offline recovery procedure](docs/first-admin-recovery.md).
-- [ ] Establish secure production MongoDB configuration and extend persistence coverage as new use cases require it (including update/delete if added).
-- [ ] Validate repository CRUD through the deployed Native Image and on the physical ARM64 target.
-- [ ] Maintain and periodically review the enforced PR quality/security baselines, thresholds, scanner versions, and exception policies as the starter grows; add focused regression tests when a gate changes.
-- [ ] Complete refresh-token rotation, revocation/logout, session controls, abuse monitoring and additional negative security tests.
-- [ ] Validate secret distribution, clock synchronization and trusted-proxy client IP handling in the intended deployment topology. The limiter supports scheduled HMAC rotation per window.
-- [ ] Validate push retention and protected-tag promotion of both ARM64 images on installed Woodpecker workers.
-- [ ] Harden readiness, logging, observability, and production configuration.
-- [ ] Add native **Linux x86-64 (`linux/amd64`)** build and runtime validation in the final delivery phases; ARM64 remains the currently validated native target.
+- [ ] Complete the production backup strategy, retention policy, post-cleanup backup and full disaster-recovery validation, including database accounts and runtime secrets.
+- [ ] Validate operational RSA and HMAC rotation, secret lifecycle management and clock synchronization across deployment environments. Use safe, reproducible procedures; automation is optional where manual procedures suffice.
+- [ ] Validate browser CORS behavior with integrated clients and deployment-specific origins.
+- [ ] Verify recovery after a normal host reboot and validate upgrades and rollbacks between different application releases and database schema versions.
+- [ ] Expand observability, metrics, tracing, abuse monitoring and controlled load testing as required; verify external alert delivery as an operational follow-up.
+- [ ] Strengthen external enforcement of CI credential isolation and Docker socket access (AQK-18).
+- [ ] Add Native Image build, runtime validation and publication for Linux x86-64 (`linux/amd64`) in a dedicated future phase; preserve the validated ARM64 path.
+
+#### Continuous maintenance
+
+- Maintain and periodically review enforced quality and security gates, dependency and scanner versions, coverage thresholds and exception policies; add focused regression tests when a gate changes.
+- Extend persistence, API contracts and regression tests as new use cases are introduced.
+- Preserve reproducible builds, immutable release artifacts and deployment-specific security controls.
 
 ---
 
@@ -81,14 +101,15 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 | Language & Build | **Kotlin 2.4.10**, **Gradle 9.8.1**, **Java 21 bytecode** | Validated |
 | Framework & DI | **Quarkus 3.40.1 LTS**, REST, Jackson, CDI / Arc | Validated |
 | Validation & Docs | Hibernate Validator, SmallRye OpenAPI / Swagger | Configured |
-| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | Adapter implemented; migration V001 and isolated integration validated |
-| Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | RS256 issuance and external-key startup checks validated; one-time ADMIN bootstrap and persisted ADMIN login E2E PASS; staged RSA rotation supported, automation pending |
-| Login protection | MongoDB fixed-window rate limiting, atomic counters, TTL, HMAC-SHA256, HTTP 429 | Production HTTP negative/positive E2E PASS in isolated MongoDB; scheduled HMAC rotation supported, deployment review pending |
-| Observability | SmallRye Health, JSON logging | Basic setup; hardening pending |
-| Testing | JUnit 5, Quarkus Test, REST Assured, test-security, ArchUnit 1.5.1, JaCoCo | AQK-16 database-independent `clean check` PASS with architecture and coverage verification; dedicated MongoDB suites remain separate. Historical phase 2.14: **150/150** standard tests and **7/7** bootstrap MongoDB tests PASS |
-| Quality & Security | Spotless 8.10.4 / ktlint 1.8.0, Detekt, ArchUnit, PMD CPD 7.29.0, JaCoCo, Gitleaks, OpenGrep, Trivy | Enforced in existing Woodpecker PR checks; eight required contexts PASS at `223eccc` |
-| Native Image | Mandrel / GraalVM 25; Quarkus UBI9 Micro | Linux ARM64 build and JVM-free container tested; native x86-64 planned |
-| CI/CD & Delivery | Self-hosted Woodpecker CI, Docker / OCI | PR quality/security and consolidated checks operational; ARM64 Dockerfile validated; JVM candidate retention and protected-tag promotion configured; OCI image publication and deployment automation pending |
+| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001/V002, isolated integration and persistent production storage validated |
+| Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | External-key startup checks, one-time ADMIN bootstrap, persisted login, RS256 issuance and RBAC validated; staged RSA rotation supported, production rotation rehearsal pending |
+| Login protection | MongoDB fixed-window rate limiting, atomic counters, TTL, HMAC-SHA256, HTTP 429 | Isolated E2E and deployed identity/origin quotas, TTL and forged-header resistance validated; scheduled HMAC rotation supported, production rotation rehearsal pending |
+| Observability | SmallRye Health, JSON logging, external monitoring | Health/liveness/readiness and restricted access logging validated in private production; advanced observability and alert-delivery validation remain open |
+| Testing | JUnit 5, Quarkus Test, REST Assured, test-security, ArchUnit 1.5.1, JaCoCo | Database-independent checks, separate MongoDB integration suites and three Native HTTP smoke tests passed for `v1.1.0` |
+| Quality & Security | Spotless 8.10.4 / ktlint 1.8.0, Detekt, ArchUnit, PMD CPD 7.29.0, JaCoCo, Gitleaks, OpenGrep, Trivy | Ten required PR checks, including the consolidated result |
+| Native Image | Mandrel 25, Quarkus UBI9 Micro | JVM-free runtime validated on physical Linux ARM64 and deployed in private production. Native x86-64 is planned. |
+| CI/CD & Delivery | Self-hosted Woodpecker CI, Docker / OCI | Candidate retention and protected-tag promotion verified for the JVM archive and both ARM64 images |
+| Production Runtime & Recovery | Digest-pinned containers, external secrets, persistent MongoDB | Private deployment, container recreation, manual encrypted backups, isolated restore and same-release JVM/Native rollback validated; definitive backups and full disaster recovery pending |
 
 Version numbers are declared in the Gradle wrapper, plugins, and Quarkus platform properties; those files remain the source of truth for future forks.
 
@@ -193,12 +214,12 @@ and `info.version`. The API version is independent of the artifact version.
 
 - **Initial credential provisioning:** `PUT /users/{id}/credentials` requires the ADMIN role, accepts a password without returning it, and returns HTTP `204` on success. Invalid passwords return `400`, unauthenticated requests `401`, insufficient roles `403`, missing users `404`, and existing credentials `409`. The operation does not replace an existing password.
 - **New passwords** must be nonblank, contain at least **15 Unicode code points** and fit within **72 UTF-8 bytes**. The first-ADMIN CLI and credential provisioning endpoint apply the same rules. Spaces are preserved. Malformed Unicode and oversized inputs are rejected before storage. A rejected password does not consume the first-ADMIN reservation. Existing users can still sign in with previously issued shorter passwords.
-- **Credential storage:** Passwords are hashed using BCrypt (cost 12), with rejection of invalid inputs and hashes. Credentials are stored separately in `user_credentials`, indexed by the user UUID as MongoDB `_id`. Password hashes are excluded from the `User` domain and API responses. ADMIN provisioning, first-ADMIN bootstrap, and production login have been validated in isolated MongoDB runs; password recovery remains pending.
+- **Credential storage:** Passwords are hashed using BCrypt (cost 12), with rejection of invalid inputs and hashes. Credentials are stored separately in `user_credentials`, indexed by the user UUID as MongoDB `_id`. Password hashes are excluded from the `User` domain and API responses. ADMIN provisioning, first-ADMIN bootstrap, and persisted login have been validated in isolated MongoDB runs and the private reference production deployment; password recovery remains pending.
 - **Development and tests:** The ordinary `dev`/`test` configuration avoids an external MongoDB dependency. `users` HTTP tests use `UsersApiTestProfile` to enable the resource and inject an alternative test repository; `@TestSecurity` covers simulated identities, while separate JWT HTTP tests authenticate real signed Bearer tokens.
-- **Production:** Inject MongoDB connection settings securely at runtime using `MONGODB_URI` and `MONGODB_DATABASE` (the configured property expressions). Disposable MongoDB 8.0.32 HTTP E2E validation passed; real deployment, network restrictions, backup, and secret provisioning have not been validated.
+- **Production:** Inject MongoDB connection settings securely at runtime using `MONGODB_URI` and `MONGODB_DATABASE` (the configured property expressions). Disposable MongoDB 8.0.32 HTTP E2E validation passed. The private reference deployment also validated authenticated MongoDB with a restricted application account, persistent storage, V001/V002, external secrets, HTTPS and restricted backend access. Manual encrypted application-database backups and isolated restores passed; definitive backups and full disaster recovery remain pending. Each fork must validate its own deployment.
 - **Mock login:** The `dev`/`test` `/auth/login` uses fixed development credentials and returns a non-functional example token. It is excluded from `prod`, where a distinct `/auth/login` resource authenticates persisted credentials and issues RS256 JWTs. The earlier `prod` HTTP 404 result applies only to the pre-2.13 build. **Never treat the mock as real authentication.**
 - **JWT and RBAC** use SmallRye JWT for RS256 signing and verification. Production tokens carry UUID `sub`, e-mail `upn`, `groups`, `iss`, `aud`, `iat`, `exp` and a `kid` header. See [production JWT settings](#production-login-and-jwt-key-configuration) and the [cutover and rotation procedure](#jwt-cutover-and-rsa-key-rotation).
-- **Remaining security work:** Automated JWT and HMAC secret distribution, password recovery, refresh/revocation, session handling, deployment verification of [proxy and CORS settings](#client-ip-and-browser-origins), abuse monitoring, and production deployment hardening.
+- **Remaining security work:** Operational JWT and HMAC rotation and secret lifecycle procedures, password recovery, refresh/revocation, session handling, browser-client validation of [CORS settings](#client-ip-and-browser-origins), abuse monitoring and further deployment hardening. Trusted-proxy handling and resistance to caller-supplied forwarding headers were validated in the private reference deployment; validate those controls again for each new topology.
 - Secrets must come from environment injection or a secret manager, never source control or logs.
 
 ### First ADMIN bootstrap (separate administrative artifact)
@@ -226,7 +247,7 @@ For each MongoDB database, `admin_bootstrap` receives a permanent `_id = "initia
 
 **If bootstrap fails or the first ADMIN loses access**, follow the [first-ADMIN recovery procedure](docs/first-admin-recovery.md). Preserve the reservation and the original data. Never rerun bootstrap to reset a password. The API provides no recovery command.
 
-**Validation status:** the default Quarkus API package and separate admin fast-jar were both built, with no directory overlap. An isolated MongoDB 8.0 + Java 21 E2E verified initial ADMIN creation, BCrypt cost 12, second-attempt denial with unchanged documents, real `POST /auth/login` (200), RS256 signature/claims, ADMIN access (200), missing token (401), wrong password (401), and guarded cleanup of the disposable database. The administrative command has **not** been deployed to a real production environment; operational controls and production rollout require separate review.
+**Validation status:** the default Quarkus API package and separate admin fast-jar were both built, with no directory overlap. An isolated MongoDB 8.0 + Java 21 E2E verified initial ADMIN creation, BCrypt cost 12, second-attempt denial with unchanged documents, real `POST /auth/login` (200), RS256 signature/claims, ADMIN access (200), missing token (401), wrong password (401), and guarded cleanup of the disposable database. The separate administrative artifact was also used in the private `v1.1.0` production deployment: explicit cancellation, initial ADMIN creation, consumed reservation, subsequent persisted ADMIN login and persistence after container recreation were verified. Before use in a new deployment, check the runtime UID/GID and read access to the complete fast-jar and mounted secrets without weakening permissions. Do not rerun bootstrap on an initialized database.
 
 ### Production login and JWT key configuration
 
@@ -419,7 +440,7 @@ JUnit 5 tests cover the `LoginUseCase` directly, without HTTP, CDI, Docker, or a
 
 `@QuarkusTest` and REST Assured exercise the mock-login HTTP contract, including successful login, invalid credentials (401), invalid e-mail (400), and blank password (400). The administrative `users` API adds **11 HTTP scenarios** covering `GET /users/{id}` and `POST /users`: 200/201 success, 401 unauthenticated, 403 unauthorized, 404 missing user, 400 invalid input, and 409 duplicate e-mail. These use an alternative test repository and do not connect to MongoDB.
 
-The HTTP boundary tests use direct, trusted and untrusted peers. They check the address selected by Vert.x, same-origin and native requests, exact origin matching, preflight responses and the exposed retry header. The peer probe exists only in test sources. Run these tests without MongoDB using `./gradlew test --tests '*HttpBoundaryTest' --tests '*HttpSecurityPolicyTest'`. Deployment checks through the real proxy remain separate.
+The HTTP boundary tests use direct, trusted and untrusted peers. They check the address selected by Vert.x, same-origin and native requests, exact origin matching, preflight responses and the exposed retry header. The peer probe exists only in test sources. Run these tests without MongoDB using `./gradlew test --tests '*HttpBoundaryTest' --tests '*HttpSecurityPolicyTest'`. Deployment checks through a real proxy remain separate from these tests; the private reference deployment validated trusted-proxy address handling and forged-header resistance. Browser-client CORS integration remains pending.
 
 A separate **5-test RS256 JWT HTTP suite** (`UserResourceJwtTest`) sends actual signed Bearer tokens through the Quarkus verifier and RBAC layer, without `@TestSecurity`: ADMIN accepted (200), USER forbidden (403), wrong issuer (401), altered signature (401), and expired token (401). These tests use generated keys. The later `prod` startup smoke tests validate real external key loading, fail-closed startup, and the production login route; a separate MongoDB E2E run validates the real persisted USER login.
 
@@ -434,6 +455,25 @@ A separate **5-test RS256 JWT HTTP suite** (`UserResourceJwtTest`) sends actual 
 An isolated **MongoDB 8.0.32 + Java 21 JVM** run validated the production resource with a temporary database named `api_quarkus_it_auth_*`, matching generated RSA PEM files and network-local HTTP. It checked ADMIN-authorized user creation and initial credential provisioning (201/204), duplicate provisioning (409), persisted USER login (200), RS256 signature and claims, USER rejection on an ADMIN route (403), ADMIN acceptance (200), missing token (401), wrong password / unknown user (401), and invalid e-mail (400).
 
 In the earlier phase 2.13 E2E, the ADMIN Bearer token used for setup was generated by the test, not obtained through an ADMIN credential login. The later phase 2.14 bootstrap E2E independently verified **persisted ADMIN login** and ADMIN JWT authorization with a disposable MongoDB database. In phase 2.15, separate negative and positive private-network E2E runs validated production MongoDB rate limiting, `401`/`429`, `Retry-After`, real ADMIN JWT/RBAC and guarded disposable database cleanup. These runs are **not** part of Gradle's default `check` task and do not certify managed key rotation or a public deployment. Test databases and temporary keys were cleaned up as applicable.
+
+### Private production acceptance (`v1.1.0`)
+
+The private reference deployment reused the official Native ARM64 image without rebuilding. The following operational checks were performed separately from CI and the disposable laboratories:
+
+| Scenario | Result |
+|---|---|
+| HTTPS, `/status`, health, liveness and readiness | PASS |
+| First ADMIN bootstrap and persisted ADMIN login | PASS |
+| RS256 JWT issuance and authenticated access | PASS |
+| ADMIN user creation, lookup, duplicate rejection and initial credential provisioning | PASS |
+| Persisted USER login and ADMIN-only RBAC | PASS |
+| Identity/origin quotas, `429` / `Retry-After`, TTL index and forged-header resistance | PASS |
+| Independent application and database container recreation with persistent data | PASS |
+| Manual encrypted application-database backups and isolated restore | PASS |
+| Same-release JVM fallback and rollback to Native, with runtime-specific secret ownership | PASS |
+| Temporary validation user/credential removal and final authenticated lookup (`404` for removed user) | PASS |
+
+These results establish the tested private deployment's operational acceptance, not a certification of all forks, a public deployment, load capacity, full disaster recovery, production key rotation or rollback across releases. Definitive backups of the final state, full disaster recovery, reboot verification and external alert-delivery testing remain outstanding. No new CI run or release build was required for this deployment.
 
 ### MongoDB Integration Tests
 
@@ -474,7 +514,7 @@ Its result is required by `quality-summary`.
 
 ### Coverage & Quality Gates
 
-**AQK-8:** The [summary workflow](.woodpecker/quality-summary.yml) waits for nine
+The [summary workflow](.woodpecker/quality-summary.yml) waits for nine
 workflows and runs on both success and failure. It reads the latest Gitea status
 for each input on the same commit and event. Missing or pending statuses are
 retried for a bounded time. Only nine successes produce a passing summary.
@@ -582,7 +622,7 @@ docker run --rm --platform linux/arm64 \
 
 The invocation above was validated for this project's generated arguments. Scripts that must handle paths containing spaces should parse the generated argument file robustly. Verify the ELF architecture with `readelf -h <runner-binary>` (`Machine: AArch64`).
 
-**Reference measurement:** Native Image compilation took **25 min 32 s** under ARM64 emulation (approximately 25 min 50 s end-to-end), with **3.22 GB peak RSS** reported by Mandrel. This is not a guaranteed build time or memory requirement for future releases.
+**Historical reference:** An early ARM64 build under emulation took **25 min 32 s** to compile and reported **3.22 GB peak compiler RSS**. Build time and memory usage vary with the application and host.
 
 ### C. Package and run the JVM-free ARM64 image
 
@@ -600,7 +640,7 @@ docker image inspect api-quarkus:native-arm64 \
   --format 'OS={{.Os}} ARCH={{.Architecture}}'
 ```
 
-The packaged ARM64 image started in a minimal UBI Micro container and returned `UP` from `GET /status` and `GET /q/health`, including synchronous and reactive MongoDB checks against an isolated MongoDB 8.0 instance. The packaged executable matched the original binary by SHA-256. These are **runtime smoke tests**, not full native CRUD tests or a production-host validation.
+The initial smoke test verified that the packaged executable matched the compiled binary by SHA-256 and that `/status` and `/q/health` returned `UP` with an isolated MongoDB 8.0 instance. The release checks below also cover authentication and database connectivity recovery.
 
 ### D. Prepare the JVM image and check a running candidate
 
@@ -637,14 +677,22 @@ identify which runtime served the requests.
 
 **Planned native x86-64:** A dedicated **Linux x86-64 (`linux/amd64`) Native Image build and runtime target** is part of the longer-term release roadmap. It has **not been implemented or tested**; compiler selection, build validation, and image publication will be addressed in the final project phases, without changing the currently validated ARM64 path.
 
-**Pending for ARM64:** native CRUD behavior, execution on physical ARM64 hardware, load tests, registry and release workflow validation, and production deployment.
+### E. ARM64 validation for `v1.1.0`
+
+All three [StatusResourceIT](src/native-test/kotlin/br/com/brunno/shared/health/StatusResourceIT.kt) cases passed against the running Native candidate under QEMU. They checked `/status`, `/q/health` and `/q/health/ready` without recompiling the executable.
+
+On physical ARM64, both images ran by digest with a disposable MongoDB instance. The tests covered persisted login, JWT verification, role-based access, rate limiting and RSA key rotation. During a separate connectivity test, login returned a generic HTTP 500 with no token while MongoDB was unreachable. Readiness and authenticated login recovered after reconnection without restarting either process.
+
+The single-node recovery test used `directConnection=true` and `serverSelectionTimeoutMS=3000`. The first JVM run exceeded the probe's 40-second HTTP timeout. Adding `socketTimeoutMS=5000` to the test URI allowed both variants to complete the scenario. The template still takes its production connection string from `MONGODB_URI`. Choose timeouts for your topology and workload. Reassess direct connections before using a replica set.
+
+Private production deployment by digest and the implemented user creation, lookup, initial credential provisioning, persisted login and RBAC flows were subsequently validated on Native in AQK-10. The JVM fallback and return to Native were also validated. Controlled load testing, public deployment (if required), and coverage for future user-management features remain separate from this acceptance.
 
 ---
 
 ## ⚙️ CI/CD & Containerization
 
-Woodpecker publishes the nine individual results and `quality-summary` to Gitea.
-Keep the summary required while validating the two new individual checks.
+Woodpecker publishes nine individual results and `quality-summary` to Gitea.
+The reference project requires all ten checks before a merge.
 
 ```text
 Gitea pull request
@@ -666,7 +714,7 @@ Woodpecker (self-hosted build infrastructure)
 Gitea required checks / merge review
 ```
 
-The [ARM64 publication guide](docs/oci-publication.md) covers candidate digests and physical acceptance. On main pushes, the [administrative worker](docs/oci-runner.md) uses the existing runner's Docker socket. Review workflow changes before execution. The publisher runs separately without Docker access. Both variants passed isolated HTTP tests under QEMU. The joint workflow still needs operational validation. Physical acceptance uses prebuilt images and requires separate authorization. Deployment is a separate operation.
+On pushes to `main`, only the installed [administrative worker](docs/oci-runner.md) receives the Docker socket. Review workflow changes before execution. The worker builds and tests the two images sequentially without publication credentials. The publisher runs separately without Docker access.
 
 ### JVM build candidates
 
@@ -786,15 +834,30 @@ prebuilt probes on the physical acceptance host.
 
 ### JVM package and ARM64 image promotion
 
-The [publication guide](docs/jvm-publication.md) covers candidate
-retention, protected release tags, exact producer verification and recovery.
-Pull requests run offline policy tests with no package credentials. Candidate
-retention requires an administrator-installed publisher and package-writing
-secret. Protected release tags promote the exact retained JVM bytes, without
-recompilation, after verifying the producer, tag policy and physical approval. Joint
-publication requires operational validation. See the guide for the current
-administrative-trust model, its limits and fork configuration.
-Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
+The [JVM package guide](docs/jvm-publication.md) and [ARM64 publication guide](docs/oci-publication.md) describe how to configure a fork and recover from an interrupted publication.
+
+| Event | Delivery workflow |
+| --- | --- |
+| Pull request to `main` | Build and verify the JVM archive, compile the Native smoke tests and run offline publication checks without registry credentials. |
+| Push to protected `main` | Test the extracted fast-jar and both ARM64 images, then retain all three candidates for the same commit, pipeline and attempt. |
+| Protected version tag | Verify the producer, tag policy and physical approval of both image digests, then promote the retained package and manifests without rebuilding. |
+
+For `v1.1.0`, the stable package version and both OCI tags are `1.1.0`. Verify each delivery independently. Publication is not atomic across the three artifacts. Deployment is a separate operation.
+
+For offline publication checks, run `python3 -B scripts/ci/test_aqk8_release.py` and `python3 -B scripts/ci/test_aqk9_release.py` from the repository root.
+
+### Production deployment and runtime operations
+
+The reference deployment uses the published `v1.1.0` Native ARM64 image and retains the JVM image as an alternative runtime. The following practices apply to each independent fork; no specific hosting provider or secret manager is required.
+
+1. Verify the approved release, image manifest digest and target architecture. Deploy the exact retained image by digest; do not rebuild it for deployment. Keep publication and deployment approvals separate.
+2. Provision authenticated, persistent MongoDB storage and a least-privilege application account. Apply and verify versioned migrations before first use; use the separate first-ADMIN CLI only on a verified uninitialized database.
+3. Supply runtime settings and key material through protected external secrets. Verify the effective UID/GID and file permissions of each image. The validated release uses UID 1001 for Native and UID 185 for JVM; adapt private secret ownership when changing runtimes rather than modifying the images or broadening access. Recheck these identities on future releases.
+4. Use TLS, restricted backend access, explicitly trusted proxies and safe logging. Validate health/readiness and authenticated endpoints from the intended client network; configure external monitoring and verify alert delivery independently.
+5. Protect backups with encryption, retention and independent copies. Rehearse restores in isolated environments. An application-database restore alone does not restore database accounts, runtime secrets or the entire deployment; maintain a complete disaster-recovery procedure.
+6. Before an update, retain the complete service specification, current image digest and secret references, and verify backup and migration compatibility. Validate convergence, health, authentication and persistence after deployment. Roll back only to a compatible configuration and data schema, preserving the required keys and secrets.
+
+The tested Native-to-JVM and JVM-to-Native switch used the same release and preserved the database. It does not establish downgrade compatibility across releases or zero-downtime operation. Definitive backup/restore coverage and full disaster recovery remain separate operational work.
 
 ---
 
@@ -819,4 +882,4 @@ Run `python3 -B scripts/ci/test_aqk8_release.py` from the repository root.
 
 ---
 
-This repository is a reusable backend foundation. The users REST API, persisted production login, external-key RS256 issuance/verification, and **phase 2.15 MongoDB-backed login rate limiting** passed the latest database-independent build gates and private HTTP E2E checks. The phase 2.14 baseline of **150 standard tests** remains historical; tagged MongoDB JUnit integration tests are separate. The **AQK-16 required PR quality/security gates** (Spotless, Detekt, ArchUnit, PMD CPD, JaCoCo, Gitleaks, OpenGrep, Trivy, and consolidated status) passed at `223eccc` after controlled negative testing and restoration. Current ARM64 images passed authentication and rate-limit tests under emulation. Physical acceptance, joint release validation, native x86-64 delivery and deployment remain pending.
+When adapting this starter, configure the [fork identity](template/identity.json), supply environment-specific keys and database settings, and verify the [release prerequisites](docs/oci-publication.md) on your own infrastructure.
