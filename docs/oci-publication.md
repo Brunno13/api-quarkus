@@ -10,7 +10,7 @@ for this publication path.
 ## Session migration and trusted inputs
 
 Before the main push, coordinate installation of the reviewed worker and lab scripts
-with the operator. Include all entries in `aqk9_worker.py`'s `ASSETS`, including V003,
+with the operator. Include all entries in `aqk9_worker.py`'s `ASSETS`, including V003 and its adjacent `auth_session_indexes.js` module,
 the schema validator and both Java probes. The worker compares the files byte for
 byte. Run V001 through V003 twice in each disposable lab. The session probe runs
 during the key switch, after the primary origin quota test.

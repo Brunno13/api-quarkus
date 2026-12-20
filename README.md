@@ -142,7 +142,8 @@ db/
 ├── migrations/
 │   ├── V001__users_email_unique.js
 │   ├── V002__user_credentials.js
-│   └── V003__auth_sessions.js
+│   ├── V003__auth_sessions.js
+│   └── auth_session_indexes.js
 └── tests/
     ├── test_v001.sh
     └── test_v002.sh
@@ -219,7 +220,7 @@ and `info.version`. The API version is independent of the artifact version.
 - **Development and tests:** The ordinary `dev`/`test` configuration avoids an external MongoDB dependency. `users` HTTP tests use `UsersApiTestProfile` to enable the resource and inject an alternative test repository; `@TestSecurity` covers simulated identities, while separate JWT HTTP tests authenticate real signed Bearer tokens.
 - **Production:** Inject MongoDB connection settings securely at runtime using `MONGODB_URI` and `MONGODB_DATABASE` (the configured property expressions). Disposable MongoDB 8.0.32 HTTP E2E validation passed. The private reference deployment also validated authenticated MongoDB with a restricted application account, persistent storage, V001/V002, external secrets, HTTPS and restricted backend access. Manual encrypted application-database backups and isolated restores passed; definitive backups and full disaster recovery remain pending. Each fork must validate its own deployment.
 - **Mock login:** The `dev`/`test` `/auth/login` uses fixed development credentials and returns a non-functional example token. It is excluded from `prod`, where a distinct `/auth/login` resource authenticates persisted credentials and issues RS256 JWTs. The earlier `prod` HTTP 404 result applies only to the pre-2.13 build. **Never treat the mock as real authentication.**
-- **JWT and RBAC** use SmallRye JWT for RS256 signing and verification. Production tokens carry UUID `sub`, e-mail `upn`, `groups`, `iss`, `aud`, `iat`, `exp` and a `kid` header. See [production JWT settings](#production-login-and-jwt-key-configuration) and the [cutover and rotation procedure](#jwt-cutover-and-rsa-key-rotation).
+- **JWT and RBAC** use SmallRye JWT for RS256 signing and verification. Production tokens carry canonical lowercase UUIDs `sub` and `sid`, e-mail `upn`, `groups`, `iss`, `aud`, `iat`, `exp` and a `kid` header. See [production JWT settings](#production-login-and-jwt-key-configuration) and the [cutover and rotation procedure](#jwt-cutover-and-rsa-key-rotation).
 - **Remaining security work:** Operational JWT and HMAC rotation and secret lifecycle procedures, password recovery, device management and global revocation, browser-client validation of [CORS settings](#client-ip-and-browser-origins), abuse monitoring and further deployment hardening. Trusted-proxy handling and resistance to caller-supplied forwarding headers were validated in the private reference deployment; validate those controls again for each new topology.
 - Secrets must come from environment injection or a secret manager, never source control or logs.
 
@@ -274,7 +275,7 @@ Keys must be RSA **2048 bits or stronger** (3072 recommended). Mount the PEM fil
 
 `POST /auth/login` returns a reusable Bearer JWT with a fixed lifetime. Use `POST /auth/refresh` to rotate the single-use refresh token. Confirm identity with `GET /auth/session` and revoke renewal with `POST /auth/logout`. Both session operations require the access JWT. A new login, password reset, role change or shorter issuance lifetime leaves the original JWT and its embedded roles intact. A copied token may still work until expiration plus verifier tolerance, provided its key, issuer and audience remain trusted.
 
-Apply V001, V002 and V003 in order before enabling traffic. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry and compatibility rules.
+Apply V001, V002 and V003 in order before enabling traffic. Keep `auth_session_indexes.js` beside V003. Both V003 and CI check all session index options before accepting the schema. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry and compatibility rules.
 
 #### JWT cutover and RSA key rotation
 
@@ -296,6 +297,15 @@ For subsequent planned rotations, keep issuer and audience stable and restart re
 Wait before retirement for the longest lifetime issued with A plus the configured clock skew and a rollout safety margin, measured from the last issuance with A. With 60 seconds of skew, allow at least 960 seconds for the default TTL or 3660 seconds for the maximum TTL, plus the margin. If signing reverts to A during a planned transition, keep both public keys available and restart the timer after switching again.
 
 **Compromise:** Immediately remove the compromised key from signing and verification on every replica. Drain any replica that still trusts it. Require a new login for affected clients and exclude the compromised key from rollback configurations.
+
+#### Session recovery for mobile clients
+
+Use `expiresIn` for the JWT timer. Session deadlines use UTC millisecond precision.
+`refreshTokenExpiresAt` slides up to the fixed `sessionExpiresAt`, which matches
+`GET /auth/session`'s `expiresAt`. Serialize renewal, store both tokens atomically
+in Keychain or Keystore-backed secure storage and keep them out of ObjectBox.
+After a lost exchange or HTTP 500 during refresh, clear local credentials and
+sign in again. Follow the [operation-specific recovery rules](docs/token-lifecycle.md#mobile-client-requirements).
 
 #### Example login response
 
@@ -501,6 +511,14 @@ mongosh --norc --nodb --quiet --file db/migrations/V001__users_email_unique.js &
   bash ./gradlew mongoIntegrationTest --no-build-cache --console=plain
 ```
 
+With the same isolated server and migrations, run
+`bash ./gradlew clean check sessionCombinedCoverage` for additional coverage evidence.
+The conventional gate still uses only `build/jacoco-quarkus.exec` with thresholds of
+75% lines and 68% branches. Integration writes `build/jacoco-mongo.exec` and
+`build/jacoco-mongo/`. The optional report merges both data sets by class and probe
+in `build/reports/jacoco/sessionCombinedCoverage/`. Run both suites from one revision
+in the same workspace. Separate Woodpecker jobs keep their independent gates.
+
 User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/migrations/V001__users_email_unique.js` creates a unique `ux_users_email` index on the `users` collection and records its application in `schema_migrations`. The migration and its explicit destructive-test harness (`db/tests/test_v001.sh`) were validated with idempotency and negative cases. **Never run the destructive test harness on production data.**
 
 The [MongoDB workflow](.woodpecker/integration-mongodb.yml) targets pull requests to
@@ -513,7 +531,7 @@ Woodpecker owns service teardown, including on failure and cancellation.
 The preparation step checks readiness, the pipeline-specific data path and the absence
 of application databases before applying V001, V002 and V003 twice. The Java 21 step runs
 the integration task from a clean build and validates fresh JUnit XML. The baseline
-is six suites and 38 tests, including 11 session repository tests. Each suite must meet its own minimum with no failures,
+is six suites and 44 tests, including 17 session repository tests. Each suite must meet its own minimum with no failures,
 errors or skips. Update the suite inventory and fixtures together when coverage changes.
 Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
 without a database. The integration workflow runs separately from `check` and HTTP E2E.
