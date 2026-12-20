@@ -22,7 +22,7 @@ class LogoutSessionUseCaseTest {
     private fun useCase(sessions: AuthSessionRepository): LogoutSessionUseCase =
         LogoutSessionUseCase(
             sessions,
-            TestClock(now),
+            TestClock(now.plusNanos(456_789)),
         )
 
     private fun seed(

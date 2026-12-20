@@ -2,6 +2,7 @@ package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
 import br.com.brunno.features.auth.domain.AuthSessionStatus
+import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import org.bson.Document
 import java.time.Instant
 import java.util.Date
@@ -65,11 +66,8 @@ object MongoAuthSessionMapper {
         label: String,
     ): UUID {
         require(value is String) { "MongoDB auth session $label must be a string" }
-        return try {
-            UUID.fromString(value)
-        } catch (error: IllegalArgumentException) {
-            throw IllegalStateException("MongoDB auth session $label is not a canonical UUID", error)
-        }
+        return canonicalSessionUuid(value)
+            ?: error("MongoDB auth session $label is not a canonical UUID")
     }
 
     private fun requireStatus(value: Any?): AuthSessionStatus {

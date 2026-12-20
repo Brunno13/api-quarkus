@@ -19,7 +19,10 @@ interface AuthSessionRepository {
     /**
      * Atomically replaces the current hash when the session is active, the
      * expected hash is still current and both deadlines are in the future at
-     * [now]. Returns the updated session, or null when the condition failed.
+     * [now]. The successor must be absent from history, with capacity for one
+     * more entry. Time cannot regress and idle expiry must be strictly later
+     * than rotation at millisecond precision. A miss alone never proves replay.
+     * Returns the updated session, or null when the condition failed.
      */
     fun rotateCurrentTokenHash(
         sessionId: UUID,

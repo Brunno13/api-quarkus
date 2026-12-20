@@ -1,8 +1,17 @@
 package br.com.brunno.features.auth.infrastructure
 
+import br.com.brunno.features.auth.application.InvalidSessionException
+import br.com.brunno.features.auth.application.IssuedAccessToken
+import br.com.brunno.features.auth.application.RefreshSessionUseCase
+import br.com.brunno.features.auth.application.SessionPolicy
+import br.com.brunno.features.auth.application.TokenIssuer
 import br.com.brunno.features.auth.domain.AuthSession
 import br.com.brunno.features.auth.domain.AuthSessionStatus
+import br.com.brunno.features.users.domain.User
+import br.com.brunno.features.users.domain.UserRepository
 import br.com.brunno.support.MongoIntegrationTestProfile
+import br.com.brunno.support.TestTokenIssuer
+import br.com.brunno.support.TestUserRepository
 import com.mongodb.MongoException
 import com.mongodb.client.MongoClient
 import io.quarkus.test.junit.QuarkusTest
@@ -20,7 +29,10 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -267,9 +279,19 @@ class MongoAuthSessionRepositoryIntegrationTest {
         val current = indexes.first { it["name"] == "ux_auth_sessions_current_token_hash" }
         assertEquals(true, current["unique"])
         val used = indexes.first { it["name"] == "ix_auth_sessions_used_token_hashes" }
-        assertTrue(used["name"] != null)
+        assertEquals(Document("usedTokenHashes", 1), used["key"])
+        assertEquals(Document("currentTokenHash", 1), current["key"])
         val ttl = indexes.first { it["name"] == "ttl_auth_sessions_absolute_expires_at" }
         assertEquals(0, (ttl["expireAfterSeconds"] as Number).toInt())
+        assertEquals(Document("absoluteExpiresAt", 1), ttl["key"])
+        for (index in listOf(current, used, ttl)) {
+            assertNull(index["partialFilterExpression"])
+            assertTrue(index["sparse"] != true && index["hidden"] != true && index["prepareUnique"] != true)
+            assertEquals(index == current, index["unique"] == true)
+            assertEquals(index == ttl, index.containsKey("expireAfterSeconds"))
+            val collation = index["collation"] as? Document
+            assertTrue(collation == null || collation["locale"] == "simple")
+        }
     }
 
     @Test
@@ -297,6 +319,120 @@ class MongoAuthSessionRepositoryIntegrationTest {
         } finally {
             collection.deleteOne(Document("_id", corrupted["_id"]))
         }
+    }
+
+    @Test
+    fun `historical successor cannot corrupt a session`() {
+        checkRejectedUpdate(hashA, now.plusSeconds(2), now.plusSeconds(40))
+    }
+
+    @Test
+    fun `clock rollback cannot move last use backwards`() {
+        checkRejectedUpdate(hashC, now, now.plusSeconds(40))
+    }
+
+    @Test
+    fun `idle deadline must follow rotation at BSON precision`() {
+        val at = now.plusSeconds(2)
+        for (deadline in listOf(at.minusMillis(1), at, at.plusNanos(1))) {
+            checkRejectedUpdate(hashC, at, deadline)
+        }
+    }
+
+    @Test
+    fun `expiration or concurrent logout after lookup leaves the document intact`() {
+        checkRejectedUpdate(hashC, now.plusSeconds(60), now.plusSeconds(120))
+        checkRejectedUpdate(hashC, now.plusSeconds(2), now.plusSeconds(40), revoke = true)
+    }
+
+    private fun checkRejectedUpdate(
+        successor: String,
+        at: Instant,
+        deadline: Instant,
+        revoke: Boolean = false,
+    ) {
+        sessions().deleteMany(Document())
+        val id = repository.create(newSession(hashA)).id
+        val end = now.plusSeconds(60)
+        checkNotNull(repository.rotateCurrentTokenHash(id, hashA, hashB, now.plusSeconds(1), end))
+        val other = MongoAuthSessionRepository(mongoClient, databaseName)
+        checkNotNull(other.findByTokenHash(hashB))
+        if (revoke) assertTrue(repository.revokeIfActive(id, now.plusSeconds(2)))
+        val before = sessions().find().first()
+        val result = runCatching { other.rotateCurrentTokenHash(id, hashB, successor, at, deadline) }
+        assertTrue(before == sessions().find().first(), "rejected rotation changed the BSON document")
+        assertNull(result.getOrThrow())
+    }
+
+    @Test
+    fun `issuer failure leaves the consumed hash revoked in MongoDB`() {
+        val generator = RandomRefreshTokenGenerator()
+        val issued = generator.generate()
+        val user = TestUserRepository.EXISTING_USER
+        val session = AuthSession.open(user.id, issued.tokenHash, now, now.plusSeconds(600), now.plusSeconds(300))
+        repository.create(session)
+        val issuer =
+            object : TokenIssuer {
+                override fun issue(
+                    user: User,
+                    sessionId: UUID,
+                ): IssuedAccessToken = error("synthetic signing failure")
+            }
+        val refresh =
+            RefreshSessionUseCase(
+                repository,
+                TestUserRepository(),
+                issuer,
+                generator,
+                SessionPolicy(600, 300),
+                Clock.fixed(now, ZoneOffset.UTC),
+            )
+        assertThrows(IllegalStateException::class.java) { refresh.execute(issued.token) }
+        val stored = checkNotNull(repository.findById(session.id))
+        assertTrue(issued.tokenHash in stored.usedTokenHashes)
+        assertTrue(stored.currentTokenHash != issued.tokenHash)
+        val document = checkNotNull(sessions().find().first())
+        assertTrue(!document.toJson().contains(issued.token))
+        assertEquals(AuthSessionStatus.REVOKED, stored.status)
+        assertThrows(InvalidSessionException::class.java) { refresh.execute(issued.token) }
+    }
+
+    @Test
+    fun `expiration during user lookup does not revoke an unconsumed token`() {
+        val generator = RandomRefreshTokenGenerator()
+        val issued = generator.generate()
+        val user = TestUserRepository.EXISTING_USER
+        val session = AuthSession.open(user.id, issued.tokenHash, now, now.plusSeconds(600), now.plusSeconds(300))
+        repository.create(session)
+        val before = sessions().find().first()
+        val clock =
+            object : Clock() {
+                var at = now
+
+                override fun instant(): Instant = at
+
+                override fun getZone(): ZoneOffset = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = Clock.fixed(at, zone)
+            }
+        val users =
+            object : UserRepository by TestUserRepository() {
+                override fun findById(id: UUID): User {
+                    clock.at = session.idleExpiresAt
+                    return user
+                }
+            }
+        val refresh =
+            RefreshSessionUseCase(
+                repository,
+                users,
+                TestTokenIssuer(),
+                generator,
+                SessionPolicy(600, 300),
+                clock,
+            )
+        assertThrows(InvalidSessionException::class.java) { refresh.execute(issued.token) }
+        assertTrue(before == sessions().find().first(), "expiry was incorrectly treated as replay")
     }
 
     private fun newSession(

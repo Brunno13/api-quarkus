@@ -283,6 +283,9 @@ class AqkHttpE2e {
         issuedRefreshTokens.add(refresh);
         Instant effective = Instant.parse(body.required("refreshTokenExpiresAt").textValue());
         Instant absolute = Instant.parse(body.required("sessionExpiresAt").textValue());
+        check(effective.equals(Instant.ofEpochMilli(effective.toEpochMilli())));
+        check(absolute.equals(Instant.ofEpochMilli(absolute.toEpochMilli())));
+        check(!effective.isAfter(absolute));
         check(Math.abs(effective.getEpochSecond() - Instant.now().getEpochSecond() - 604800) <= 300);
         long sessionNow = Instant.now().getEpochSecond();
         check(absolute.getEpochSecond() >= sessionNow + 2592000 - 300
@@ -300,9 +303,20 @@ class AqkHttpE2e {
         check(json(response, code).equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
     }
 
-    // Black-box session lifecycle for a dedicated account: identity
+    // Compare both wire deadlines with the actual BSON dates, including milliseconds.
+    static void verifyDeadlines(MongoDatabase db, String sessionId, JsonNode body) {
+        var stored = db.getCollection("auth_sessions").find(new Document("_id", sessionId)).first();
+        check(stored != null);
+        Instant absolute = stored.getDate("absoluteExpiresAt").toInstant();
+        Instant idle = stored.getDate("idleExpiresAt").toInstant();
+        check(absolute.toString().equals(body.required("sessionExpiresAt").textValue()));
+        check((idle.isBefore(absolute) ? idle : absolute).toString()
+                .equals(body.required("refreshTokenExpiresAt").textValue()));
+    }
+
+    // Session lifecycle for a dedicated account: identity
     // restoration, rotation, reuse containment, revocation and logout.
-    void sessionLifecycle(String prefix, KeyPair signer) throws Exception {
+    void sessionLifecycle(String prefix, KeyPair signer, MongoDatabase db) throws Exception {
         phase = "session-openapi";
         var schema = json(request("/q/openapi?format=json", null, null), 200);
         var paths = schema.required("paths");
@@ -317,15 +331,20 @@ class AqkHttpE2e {
         }
 
         phase = "session-login";
-        String jwt = authenticate(sessionAccount, signer);
+        var loginBody = login(sessionAccount.email(), sessionAccount.password(), 200);
+        String jwt = verifyLogin(sessionAccount, signer, loginBody);
+        String fixedDeadline = loginBody.required("sessionExpiresAt").textValue();
+        Instant initialIdle = Instant.parse(loginBody.required("refreshTokenExpiresAt").textValue());
+        check(initialIdle.equals(Instant.parse(fixedDeadline).minusSeconds(2592000 - 604800)));
         String refresh1 = issuedRefreshTokens.getLast();
 
         phase = "session-identity";
         var identity = json(request("/auth/session", null, jwt), 200);
-        check(identity.size() == 3);
+        check(identity.size() == 3 && fixedDeadline.equals(identity.required("expiresAt").textValue()));
         check(identity.path("user").equals(JSON.valueToTree(Map.of("id", sessionAccount.id(), "name", "USER",
                 "email", sessionAccount.email(), "roles", List.of("USER")))));
         String sessionId = identity.path("sessionId").textValue();
+        verifyDeadlines(db, sessionId, loginBody);
         check(sessionId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
         check(Instant.parse(identity.path("expiresAt").textValue()).getEpochSecond()
                 >= Instant.now().getEpochSecond() + 2592000 - 300);
@@ -348,8 +367,9 @@ class AqkHttpE2e {
         String refresh2 = rotated.required("refreshToken").textValue();
         check(!refresh2.equals(refresh1) && refresh2.matches("[A-Za-z0-9_-]{43}"));
         checkRefreshMaterial(rotated);
-        check(Instant.parse(rotated.required("sessionExpiresAt").textValue())
-                .equals(Instant.parse(identity.required("expiresAt").textValue())));
+        verifyDeadlines(db, sessionId, rotated);
+        check(fixedDeadline.equals(rotated.required("sessionExpiresAt").textValue()));
+        check(!Instant.parse(rotated.required("refreshTokenExpiresAt").textValue()).isBefore(initialIdle));
         String rotatedJwt = rotated.required("accessToken").textValue();
         issuedTokens.add(rotatedJwt);
         String[] rotatedParts = rotatedJwt.split("\\.", -1);
@@ -404,7 +424,10 @@ class AqkHttpE2e {
     }
 
     String authenticate(Account account, KeyPair signer) throws Exception {
-        var body = login(account.email(), account.password(), 200);
+        return verifyLogin(account, signer, login(account.email(), account.password(), 200));
+    }
+
+    String verifyLogin(Account account, KeyPair signer, JsonNode body) throws Exception {
         check(body.size() == 7 && "Bearer".equals(body.path("tokenType").textValue())
                 && body.path("expiresIn").intValue() == 900);
         check(body.path("user").equals(JSON.valueToTree(Map.of("id", account.id(), "name", account.role(),
@@ -501,7 +524,7 @@ class AqkHttpE2e {
                 check(api.isAlive());
                 System.out.println("AQK8_HTTP_RBAC=PASS");
                 phase = "sessions";
-                sessionLifecycle("AQK8", keys);
+                sessionLifecycle("AQK8", keys, db);
                 check(api.isAlive());
                 phase = "persisted-limiter";
                 check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);

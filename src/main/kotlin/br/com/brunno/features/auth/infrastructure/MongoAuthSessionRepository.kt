@@ -3,6 +3,7 @@ package br.com.brunno.features.auth.infrastructure
 import br.com.brunno.features.auth.domain.AuthSession
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
+import br.com.brunno.features.auth.domain.sessionTime
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ABSOLUTE_EXPIRES_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.CURRENT_TOKEN_HASH_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.IDLE_EXPIRES_AT_FIELD
@@ -102,11 +103,15 @@ class MongoAuthSessionRepository internal constructor(
         require(newTokenHash != expectedCurrentHash) {
             "Rotation requires a fresh token hash"
         }
+        if (!idleExpiresAt.sessionTime().isAfter(now.sessionTime())) return null
         val filter =
             Filters.and(
                 Filters.eq(ID_FIELD, sessionId.toString()),
                 Filters.eq(CURRENT_TOKEN_HASH_FIELD, expectedCurrentHash),
                 Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                Filters.lte(LAST_USED_AT_FIELD, Date.from(now)),
+                Filters.nin(USED_TOKEN_HASHES_FIELD, expectedCurrentHash, newTokenHash),
+                Filters.exists("$USED_TOKEN_HASHES_FIELD.${AuthSession.MAX_ROTATIONS - 1}", false),
                 Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, Date.from(now)),
                 Filters.gt(IDLE_EXPIRES_AT_FIELD, Date.from(now)),
             )
@@ -122,23 +127,28 @@ class MongoAuthSessionRepository internal constructor(
                 filter,
                 update,
                 FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
-            ) ?: return null
-        return MongoAuthSessionMapper.toDomain(document)
+            )
+        return document?.let(MongoAuthSessionMapper::toDomain)
     }
 
     override fun revokeIfActive(
         sessionId: UUID,
         now: Instant,
     ): Boolean {
+        val revokedAt = Document("\$max", listOf("\$$LAST_USED_AT_FIELD", Date.from(now)))
         val result =
             collection.updateOne(
                 Filters.and(
                     Filters.eq(ID_FIELD, sessionId.toString()),
                     Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
                 ),
-                Updates.combine(
-                    Updates.set(STATUS_FIELD, AuthSessionStatus.REVOKED.name),
-                    Updates.set(REVOKED_AT_FIELD, Date.from(now)),
+                // A lagging replica clock must not prevent logout or backdate revocation.
+                listOf(
+                    Document(
+                        "\$set",
+                        Document(STATUS_FIELD, AuthSessionStatus.REVOKED.name)
+                            .append(REVOKED_AT_FIELD, revokedAt),
+                    ),
                 ),
             )
         return result.modifiedCount == 1L

@@ -79,8 +79,18 @@ class AuthSessionTest {
     }
 
     @Test
-    fun `rotation accumulates used hashes across a chain`() {
+    fun `rotation rejects expired state and zero length idle windows`() {
         val session = open().rotated(hashB, now.plusSeconds(1), now.plusSeconds(2))
+        val expiry = now.plusSeconds(2)
+        assertThrows(IllegalArgumentException::class.java) { session.rotated(hashC, expiry, expiry.plusSeconds(1)) }
+        assertThrows(IllegalArgumentException::class.java) { open().rotated(hashB, now, now.plusNanos(1)) }
+        assertThrows(IllegalArgumentException::class.java) { session.rotated(hashA, now.plusSeconds(1), expiry) }
+        assertEquals(now.plusMillis(123), open().revoked(now.plusNanos(123_456_789)).revokedAt)
+    }
+
+    @Test
+    fun `rotation accumulates used hashes across a chain`() {
+        val session = open().rotated(hashB, now.plusSeconds(1), now.plusSeconds(3))
         val chained = session.rotated(hashC, now.plusSeconds(2), now.plusSeconds(3))
 
         assertEquals(setOf(hashA, hashB), chained.usedTokenHashes)

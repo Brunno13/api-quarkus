@@ -64,7 +64,7 @@ class RefreshSessionUseCase(
 
     private fun enforceCapacity(session: AuthSession) {
         // Keep every consumed hash for replay detection. End the chain instead of evicting history.
-        if (session.usedTokenHashes.size >= MAX_ROTATIONS) {
+        if (session.usedTokenHashes.size >= AuthSession.MAX_ROTATIONS) {
             sessions.revokeIfActive(session.id, clock.instant())
             throw InvalidSessionException()
         }
@@ -85,15 +85,28 @@ class RefreshSessionUseCase(
                 now = now,
                 idleExpiresAt = now.plusSeconds(sessionPolicy.idleTtlSeconds),
             )
-                ?: run {
-                    // The atomic condition failed: the token was rotated or the
-                    // session state changed concurrently. Treat as reuse.
-                    sessions.findById(session.id)?.let(::revokeAsReuse)
-                    throw InvalidSessionException()
-                }
+                ?: rejectMiss(session, presentedHash)
 
-        val token = tokenIssuer.issue(user, rotated.id)
-        return AuthenticatedSession(user, token, rotated, issued)
+        var signed = false
+        try {
+            val token = tokenIssuer.issue(user, rotated.id)
+            signed = true
+            return AuthenticatedSession(user, token, rotated, issued)
+        } finally {
+            // A failed issuer must never restore the already consumed credential.
+            if (!signed) sessions.revokeIfActive(rotated.id, clock.instant())
+        }
+    }
+
+    private fun rejectMiss(
+        original: AuthSession,
+        presentedHash: String,
+    ): Nothing {
+        val latest = sessions.findById(original.id)
+        if (latest != null && presentedHash in latest.usedTokenHashes && latest.isActiveAt(clock.instant())) {
+            revokeAsReuse(latest)
+        }
+        throw InvalidSessionException()
     }
 
     private fun revokeAsReuse(session: AuthSession) {
@@ -103,7 +116,6 @@ class RefreshSessionUseCase(
     }
 
     private companion object {
-        const val MAX_ROTATIONS = 10_000
         val log: Logger = Logger.getLogger(RefreshSessionUseCase::class.java)
     }
 }

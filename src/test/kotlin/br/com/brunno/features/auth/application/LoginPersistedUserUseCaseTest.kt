@@ -214,7 +214,7 @@ class LoginPersistedUserUseCaseTest {
             sessions,
             generator,
             policy,
-            Clock.fixed(now, ZoneOffset.UTC),
+            Clock.fixed(now.plusNanos(456_789), ZoneOffset.UTC),
         )
     }
 

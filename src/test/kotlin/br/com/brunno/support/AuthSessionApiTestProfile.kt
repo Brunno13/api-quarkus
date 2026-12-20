@@ -109,10 +109,13 @@ class TestAuthSessionRepository : AuthSessionRepository {
 @Alternative
 @ApplicationScoped
 class TestTokenIssuer : TokenIssuer {
+    var failure: RuntimeException? = null
+
     override fun issue(
         user: User,
         sessionId: UUID,
     ): IssuedAccessToken {
+        failure?.let { throw it }
         val now = Instant.now()
         val token =
             Jwt

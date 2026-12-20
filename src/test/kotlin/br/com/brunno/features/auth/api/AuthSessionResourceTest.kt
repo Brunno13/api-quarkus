@@ -21,12 +21,17 @@ import org.junit.jupiter.api.Test
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.logging.Logger
+import java.util.logging.StreamHandler
 
 @QuarkusTest
 @TestProfile(AuthSessionApiTestProfile::class)
 class AuthSessionResourceTest {
     @Inject
     lateinit var sessions: TestAuthSessionRepository
+
+    @Inject
+    lateinit var issuer: TestTokenIssuer
 
     private val user = TestUserRepository.EXISTING_USER
     private val now = Instant.now()
@@ -77,7 +82,7 @@ class AuthSessionResourceTest {
     @Test
     fun `refresh expiry never exceeds the absolute deadline`() {
         val now = Instant.now()
-        val deadline = now.plusSeconds(3600)
+        val deadline = Instant.ofEpochMilli(now.plusSeconds(3600).toEpochMilli())
         sessions.seed(
             AuthSession.open(user.id, sha256(rawToken), now, deadline, deadline),
         )
@@ -492,6 +497,85 @@ class AuthSessionResourceTest {
         assertFalse(error.contains(rawToken))
         assertFalse(error.contains(sha256(rawToken)))
         assertEquals(AuthSessionStatus.REVOKED, sessions.findById(session.id)?.status)
+    }
+
+    @Test
+    fun `noncanonical subject and session claims are rejected before lookup`() {
+        val session = seedActive(rawToken)
+        val valid = user.id.toString()
+        val sid = session.id.toString()
+        for (bad in listOf("0-0-0-0-123", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "invalid", " $sid")) {
+            for ((subject, id) in listOf(bad to sid, valid to bad)) {
+                val jwt = TestTokenIssuer.sign(subject, user.email, setOf("USER"), id)
+                given()
+                    .auth()
+                    .oauth2(jwt)
+                    .get("/auth/session")
+                    .then()
+                    .statusCode(401)
+                given()
+                    .auth()
+                    .oauth2(jwt)
+                    .contentType("application/json")
+                    .post("/auth/logout")
+                    .then()
+                    .statusCode(401)
+            }
+        }
+        assertTrue(sessions.revokedIds.isEmpty())
+    }
+
+    @Test
+    fun `signing failure consumes the old credential and closes the chain safely`() {
+        val session = seedActive(rawToken)
+        val logger = Logger.getLogger(AuthSessionResource::class.java.name)
+        val events = mutableListOf<java.util.logging.LogRecord>()
+        val capture =
+            object : StreamHandler() {
+                override fun publish(record: java.util.logging.LogRecord) {
+                    events.add(record)
+                }
+            }
+        logger.addHandler(capture)
+        issuer.failure = IllegalStateException("synthetic-signing-failure $rawToken")
+        val body = """{"refreshToken":"$rawToken"}"""
+        try {
+            val error =
+                given()
+                    .contentType("application/json")
+                    .body(body)
+                    .post("/auth/refresh")
+                    .then()
+                    .statusCode(500)
+                    .header("Cache-Control", "no-store")
+                    .header("Pragma", "no-cache")
+                    .extract()
+                    .`as`(Map::class.java)
+            val expected =
+                mapOf(
+                    "title" to "Internal Server Error",
+                    "detail" to "Session processing failed",
+                    "status" to 500,
+                )
+            assertEquals(expected, error)
+        } finally {
+            issuer.failure = null
+            logger.removeHandler(capture)
+        }
+        val event = events.single()
+        assertEquals("Session processing failed", event.message)
+        assertTrue(event.parameters.isNullOrEmpty())
+        assertTrue(event.thrown == null)
+        val stored = checkNotNull(sessions.findById(session.id))
+        assertTrue(sha256(rawToken) in stored.usedTokenHashes)
+        assertTrue(stored.currentTokenHash != sha256(rawToken))
+        assertEquals(AuthSessionStatus.REVOKED, stored.status)
+        given()
+            .contentType("application/json")
+            .body(body)
+            .post("/auth/refresh")
+            .then()
+            .statusCode(401)
     }
 
     private fun seedActive(raw: String): AuthSession {

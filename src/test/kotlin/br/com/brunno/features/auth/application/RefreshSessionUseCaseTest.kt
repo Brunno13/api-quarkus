@@ -195,6 +195,28 @@ class RefreshSessionUseCaseTest {
     }
 
     @Test
+    fun `session clock retains only BSON milliseconds`() {
+        val sessions = InMemorySessions()
+        seedSession(sessions)
+        val clock = TestClock(now.plusNanos(123_456_789))
+        val rotated = useCase(sessions, clock = clock).execute("token-one").session
+        assertEquals(now.plusMillis(123), rotated.lastUsedAt)
+        assertEquals(now.plusMillis(123).plusSeconds(policy.idleTtlSeconds), rotated.idleExpiresAt)
+    }
+
+    @Test
+    fun `expiry between read and rotation never triggers replay containment`() {
+        val sessions = InMemorySessions()
+        val original = seedSession(sessions, idleExpiresAt = now.plusSeconds(1))
+        val clock = TestClock(now)
+        val users = FixedUsers(user) { clock.instant = now.plusSeconds(1) }
+        val refresh = useCase(sessions, users = users, clock = clock)
+        assertThrows(InvalidSessionException::class.java) { refresh.execute("token-one") }
+        assertTrue(sessions.revokedIds.isEmpty())
+        assertEquals(original, sessions.findById(original.id))
+    }
+
+    @Test
     fun `deleted user is rejected before consuming the token`() {
         val sessions = InMemorySessions()
         val session = seedSession(sessions)
@@ -342,8 +364,12 @@ class RefreshSessionUseCaseTest {
 
     private class FixedUsers(
         private val persisted: User?,
+        private val onLookup: () -> Unit = {},
     ) : UserRepository {
-        override fun findById(id: UUID): User? = persisted?.takeIf { it.id == id }
+        override fun findById(id: UUID): User? {
+            onLookup()
+            return persisted?.takeIf { it.id == id }
+        }
 
         override fun findByEmail(email: String): User? = null
 

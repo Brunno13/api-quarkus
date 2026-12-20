@@ -91,6 +91,14 @@ class MongoAuthSessionMapperTest {
     }
 
     @Test
+    fun `session identifiers must be canonical lowercase UUIDs`() {
+        for (bad in listOf("0-0-0-0-123", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", " $userId", "invalid")) {
+            assertInvalid("_id", bad)
+            assertInvalid("userId", bad)
+        }
+    }
+
+    @Test
     fun `malformed documents fail closed`() {
         assertInvalid(MongoAuthSessionMapper.ID_FIELD, "not-a-uuid")
         assertInvalid(MongoAuthSessionMapper.USER_ID_FIELD, "not-a-uuid")

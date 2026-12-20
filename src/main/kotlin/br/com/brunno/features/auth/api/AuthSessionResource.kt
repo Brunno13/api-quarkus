@@ -8,6 +8,7 @@ import br.com.brunno.features.auth.application.InvalidSessionException
 import br.com.brunno.features.auth.application.LogoutSessionUseCase
 import br.com.brunno.features.auth.application.RefreshSessionUseCase
 import br.com.brunno.features.auth.application.SessionNotFoundException
+import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.shared.error.ApiErrorResponse
 import br.com.brunno.shared.error.InvalidSessionExceptionMapper
 import br.com.brunno.shared.error.SessionNotFoundExceptionMapper
@@ -67,7 +68,8 @@ class AuthSessionResource(
             "Rotates a refresh session: the presented opaque token is consumed and a fresh access " +
                 "token plus a new opaque refresh token are returned. Presenting an already rotated, " +
                 "revoked or expired token returns a generic 401. Reuse revokes the active session. " +
-                "Sign in again after a lost response or after 10,000 successful rotations. " +
+                "Serialize exchanges and replace both credentials atomically. Sign in again after a lost " +
+                "response or after 10,000 successful rotations. Session timestamps use UTC milliseconds. " +
                 "Issued access tokens remain subject to expiry and verifier clock skew.",
     )
     @APIResponse(
@@ -87,7 +89,7 @@ class AuthSessionResource(
     )
     @APIResponse(
         responseCode = "500",
-        description = "Refresh processing failed",
+        description = "Refresh processing failed. Discard local credentials and sign in again. Do not retry.",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     fun refresh(
@@ -175,17 +177,15 @@ class AuthSessionResource(
             identity.principal as? JsonWebToken
                 ?: throw InvalidSessionException(INVALID_TOKEN_REASON)
 
-        val subject = principal.subject?.let { parseUuid(it) }
+        val subject = principal.subject?.let(::canonicalSessionUuid)
         val sidClaim = principal.getClaim<Any?>(SID_CLAIM)
-        val sessionId = (sidClaim as? String)?.let { parseUuid(it) }
+        val sessionId = (sidClaim as? String)?.let(::canonicalSessionUuid)
 
         if (subject == null || sessionId == null) {
             throw InvalidSessionException(INVALID_TOKEN_REASON)
         }
         return subject to sessionId
     }
-
-    private fun parseUuid(value: String): UUID? = runCatching { UUID.fromString(value) }.getOrNull()
 
     // Scoped to this resource. Never forward a parser, storage or token
     // exception to the logger. Missing or forbidden credentials are answered
