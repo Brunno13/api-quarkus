@@ -9,8 +9,8 @@ fail() {
 }
 
 [[ ${CI_PIPELINE_NUMBER:-} =~ ^[1-9][0-9]{0,17}$ ]] || fail 'invalid pipeline number'
-[[ ! -v MONGODB_URI && ! -v MONGODB_DATABASE && ! -v QUARKUS_MONGODB_CONNECTION_STRING &&
-   ! -v QUARKUS_MONGODB_DATABASE && ! -e .env ]] || fail 'external MongoDB configuration'
+[[ -z ${MONGODB_URI+x} && -z ${MONGODB_DATABASE+x} &&
+   -z ${QUARKUS_MONGODB_CONNECTION_STRING+x} && -z ${QUARKUS_MONGODB_DATABASE+x} && ! -e .env ]] || fail 'external MongoDB configuration'
 
 export MONGODB_URI='mongodb://aqk-mongo:27017/?directConnection=true&serverSelectionTimeoutMS=3000'
 export MONGODB_DATABASE="api_quarkus_it_ci_${CI_PIPELINE_NUMBER}"
@@ -38,7 +38,7 @@ prepare() {
   local -a shell=(timeout --kill-after=2s 30s mongosh --norc --nodb --quiet --file)
   AQK_VERIFY_SCHEMA=before "${shell[@]}" scripts/ci/aqk8_mongodb_check.js
   for pass in 1 2; do
-    for migration in db/migrations/V001__users_email_unique.js db/migrations/V002__user_credentials.js; do
+    for migration in db/migrations/V001__users_email_unique.js db/migrations/V002__user_credentials.js db/migrations/V003__auth_sessions.js; do
       "${shell[@]}" "$migration"
     done
     AQK_VERIFY_SCHEMA=after "${shell[@]}" scripts/ci/aqk8_mongodb_check.js

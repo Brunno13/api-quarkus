@@ -167,6 +167,7 @@ final class AqkOciE2e extends AqkHttpE2e {
             access(first, 200);
             String second = authenticate(admin, next);
             access(second, 200);
+            sessionLifecycle("AQK9", next);
             finishImage(false);
 
             startImage("RETIRED", service);

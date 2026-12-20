@@ -47,8 +47,10 @@ class AqkHttpE2e {
     final String hmac = randomValue();
     final Account admin = new Account("ADMIN");
     final Account user = new Account("USER");
+    final Account sessionAccount = new Account("USER");
     final String wrong = randomValue();
     final List<String> issuedTokens = new java.util.ArrayList<>();
+    final List<String> issuedRefreshTokens = new java.util.ArrayList<>();
 
     AqkHttpE2e() throws Exception {
         var rsa = KeyPairGenerator.getInstance("RSA");
@@ -150,14 +152,15 @@ class AqkHttpE2e {
 
     void seed(MongoDatabase db, String run) {
         check(db.getName().equals("api_quarkus_it_e2e_" + run));
-        for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap")) {
+        for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
         user.insert(db);
+        sessionAccount.insert(db);
     }
 
     static String pem(Path path, String type, byte[] key) throws Exception {
@@ -185,6 +188,7 @@ class AqkHttpE2e {
         env.put("APP_AUTH_RATE_LIMIT_HMAC_KEY_BASE64", hmac);
         env.put("APP_AUTH_RATE_LIMIT_IDENTITY_MAX_ATTEMPTS", "2");
         env.put("APP_AUTH_RATE_LIMIT_IDENTITY_WINDOW_SECONDS", "300");
+        env.put("APP_AUTH_SESSIONS_ENABLED", "true");
         return process.start();
     }
 
@@ -197,6 +201,7 @@ class AqkHttpE2e {
         if (token != null) builder.header("Authorization", "Bearer " + token);
         var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         check(response.headers().allValues("Set-Cookie").isEmpty());
+        if (path.startsWith("/auth/")) checkNoStore(response);
         return response;
     }
 
@@ -270,16 +275,141 @@ class AqkHttpE2e {
                 (value.isArray() && value.size() == 1 && expected.equals(value.get(0).textValue()));
     }
 
+    // Validates the opaque refresh material of a login or rotation response:
+    // 256-bit Base64 URL value, sliding idle deadline and fixed session deadline.
+    void checkRefreshMaterial(JsonNode body) {
+        String refresh = body.required("refreshToken").textValue();
+        check(refresh.matches("[A-Za-z0-9_-]{43}"));
+        issuedRefreshTokens.add(refresh);
+        Instant effective = Instant.parse(body.required("refreshTokenExpiresAt").textValue());
+        Instant absolute = Instant.parse(body.required("sessionExpiresAt").textValue());
+        check(Math.abs(effective.getEpochSecond() - Instant.now().getEpochSecond() - 604800) <= 300);
+        long sessionNow = Instant.now().getEpochSecond();
+        check(absolute.getEpochSecond() >= sessionNow + 2592000 - 300
+                && absolute.getEpochSecond() <= sessionNow + 2592000 + 300);
+    }
+
+    static void checkNoStore(HttpResponse<String> response) {
+        var headers = response.headers();
+        check(headers.allValues("Cache-Control").equals(List.of("no-store"))
+                && headers.allValues("Pragma").equals(List.of("no-cache")));
+    }
+
+    static void errorBody(HttpResponse<String> response, int code, String title, String detail) throws Exception {
+        check(response.statusCode() == code);
+        check(json(response, code).equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
+    }
+
+    // Black-box session lifecycle for a dedicated account: identity
+    // restoration, rotation, reuse containment, revocation and logout.
+    void sessionLifecycle(String prefix, KeyPair signer) throws Exception {
+        phase = "session-openapi";
+        var schema = json(request("/q/openapi?format=json", null, null), 200);
+        var paths = schema.required("paths");
+        for (String route : List.of("login", "refresh", "logout", "session")) {
+            var operation = paths.required("/auth/" + route).required(route.equals("session") ? "get" : "post");
+            check(operation.required("responses").has(route.equals("logout") ? "204" : "200"));
+        }
+        var fields = schema.required("components").required("schemas")
+                .required("PersistedLoginResponse").required("properties");
+        for (String field : List.of("refreshToken", "refreshTokenExpiresAt", "sessionExpiresAt")) {
+            check(fields.has(field));
+        }
+
+        phase = "session-login";
+        String jwt = authenticate(sessionAccount, signer);
+        String refresh1 = issuedRefreshTokens.getLast();
+
+        phase = "session-identity";
+        var identity = json(request("/auth/session", null, jwt), 200);
+        check(identity.size() == 3);
+        check(identity.path("user").equals(JSON.valueToTree(Map.of("id", sessionAccount.id(), "name", "USER",
+                "email", sessionAccount.email(), "roles", List.of("USER")))));
+        String sessionId = identity.path("sessionId").textValue();
+        check(sessionId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+        check(Instant.parse(identity.path("expiresAt").textValue()).getEpochSecond()
+                >= Instant.now().getEpochSecond() + 2592000 - 300);
+        // The access token binds the session through its sid claim.
+        String[] parts = jwt.split("\\.", -1);
+        var claims = JSON.readTree(Base64.getUrlDecoder().decode(parts[1]));
+        check(sessionId.equals(claims.path("sid").textValue()));
+
+        phase = "session-anonymous";
+        var anonymousSession = request("/auth/session", null, null);
+        check(anonymousSession.statusCode() == 401 && anonymousSession.body().isBlank());
+        var anonymousLogout = request("/auth/logout", "", null);
+        check(anonymousLogout.statusCode() == 401 && anonymousLogout.body().isBlank());
+
+        phase = "session-rotation";
+        var rotationBody = JSON.writeValueAsString(Map.of("refreshToken", refresh1));
+        var rotatedResponse = request("/auth/refresh", rotationBody, null);
+        var rotated = json(rotatedResponse, 200);
+        check(rotated.size() == 7 && !rotated.required("accessToken").textValue().equals(jwt));
+        String refresh2 = rotated.required("refreshToken").textValue();
+        check(!refresh2.equals(refresh1) && refresh2.matches("[A-Za-z0-9_-]{43}"));
+        checkRefreshMaterial(rotated);
+        check(Instant.parse(rotated.required("sessionExpiresAt").textValue())
+                .equals(Instant.parse(identity.required("expiresAt").textValue())));
+        String rotatedJwt = rotated.required("accessToken").textValue();
+        issuedTokens.add(rotatedJwt);
+        String[] rotatedParts = rotatedJwt.split("\\.", -1);
+        var verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(signer.getPublic());
+        verifier.update((rotatedParts[0] + "." + rotatedParts[1]).getBytes(US_ASCII));
+        check(verifier.verify(Base64.getUrlDecoder().decode(rotatedParts[2])));
+        var rotatedClaims = JSON.readTree(Base64.getUrlDecoder().decode(rotatedParts[1]));
+        check(sessionId.equals(rotatedClaims.path("sid").textValue())
+                && sessionAccount.id().equals(rotatedClaims.path("sub").textValue()));
+
+        phase = "session-reuse";
+        // Presenting the rotated token is rejected generically and revokes
+        // the whole session as containment.
+        var reuseResponse = request("/auth/refresh", rotationBody, null);
+        errorBody(reuseResponse, 401, "Unauthorized", "Invalid refresh token");
+        errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", refresh2)), null),
+                401, "Unauthorized", "Invalid refresh token");
+
+        errorBody(request("/auth/session", null, rotatedJwt), 404, "Not Found", "Session not found");
+
+        // Prove logout independently of replay containment using an active session.
+        phase = "session-logout";
+        String activeJwt = authenticate(sessionAccount, signer);
+        String activeRefresh = issuedRefreshTokens.getLast();
+        var active = json(request("/auth/session", null, activeJwt), 200);
+        check(!sessionId.equals(active.required("sessionId").textValue()));
+        var logout = request("/auth/logout", "", activeJwt);
+        check(logout.statusCode() == 204);
+        // Logout is idempotent for an already revoked session.
+        var logoutAgain = request("/auth/logout", "", activeJwt);
+        check(logoutAgain.statusCode() == 204);
+
+        phase = "session-after-logout";
+        errorBody(request("/auth/session", null, activeJwt), 404, "Not Found", "Session not found");
+        errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", activeRefresh)), null),
+                401, "Unauthorized", "Invalid refresh token");
+
+        // RBAC still sees a valid USER principal (403). A rejected JWT would yield 401.
+        check(request("/users/" + sessionAccount.id(), null, activeJwt).statusCode() == 403);
+
+        phase = "session-malformed";
+        errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", "short")), null),
+                400, "Bad Request", "Invalid refresh request");
+        errorBody(request("/auth/refresh", "{}", null), 400, "Bad Request", "Invalid refresh request");
+
+        System.out.println(prefix + "_HTTP_SESSIONS=PASS");
+    }
+
     String authenticate(Account account) throws Exception {
         return authenticate(account, keys);
     }
 
     String authenticate(Account account, KeyPair signer) throws Exception {
         var body = login(account.email(), account.password(), 200);
-        check(body.size() == 4 && "Bearer".equals(body.path("tokenType").textValue())
+        check(body.size() == 7 && "Bearer".equals(body.path("tokenType").textValue())
                 && body.path("expiresIn").intValue() == 900);
         check(body.path("user").equals(JSON.valueToTree(Map.of("id", account.id(), "name", account.role(),
                 "email", account.email(), "roles", List.of(account.role())))));
+        checkRefreshMaterial(body);
         String jwt = body.required("accessToken").textValue();
         String[] parts = jwt.split("\\.", -1);
         check(parts.length == 3);
@@ -335,8 +465,11 @@ class AqkHttpE2e {
     void checkLog(String log) {
         check(!log.isBlank());
         for (String jwt : issuedTokens) check(!log.contains(jwt));
-        for (String forbidden : List.of(admin.password(), user.password(), wrong, admin.email(), user.email(),
-                hmac, "PRIVATE KEY", "Bearer ", "accessToken", "passwordHash", "mongodb://", "Login processing failed",
+        for (String refresh : issuedRefreshTokens) check(!log.contains(refresh));
+        for (String forbidden : List.of(admin.password(), user.password(), sessionAccount.password(), wrong,
+                admin.email(), user.email(), sessionAccount.email(),
+                hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
+                "Login processing failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
         }
@@ -367,6 +500,9 @@ class AqkHttpE2e {
                 exercise("AQK8", 15);
                 check(api.isAlive());
                 System.out.println("AQK8_HTTP_RBAC=PASS");
+                phase = "sessions";
+                sessionLifecycle("AQK8", keys);
+                check(api.isAlive());
                 phase = "persisted-limiter";
                 check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
             } finally {
@@ -391,9 +527,12 @@ class AqkHttpE2e {
         check(single(JSON.valueToTree(List.of(AUDIENCE)), AUDIENCE));
         check(!single(JSON.valueToTree(List.of(AUDIENCE, "extra")), AUDIENCE));
         String synthetic = randomValue() + "." + randomValue() + "." + randomValue();
+        String syntheticRefresh = randomValue();
         issuedTokens.add(synthetic);
+        issuedRefreshTokens.add(syntheticRefresh);
         checkLog("clean");
-        for (String sensitive : List.of(hmac, admin.password(), user.email(), "Bearer ", "PRIVATE KEY", synthetic)) {
+        for (String sensitive : List.of(hmac, admin.password(), user.email(), "Bearer ", "PRIVATE KEY", synthetic,
+                syntheticRefresh)) {
             try {
                 checkLog("prefix " + sensitive);
             } catch (IllegalStateException expected) {
