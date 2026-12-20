@@ -22,7 +22,7 @@ class AqkJUnitSummary {
             "MongoInitialAdminBootstrapIntegrationTest", 7,
             "MongoInitialAdminBootstrapCdiIntegrationTest", 2,
             "MongoLoginAttemptRateLimiterIntegrationTest", 9,
-            "MongoAuthSessionRepositoryIntegrationTest", 11);
+            "MongoAuthSessionRepositoryIntegrationTest", 17);
 
     record Counts(long tests, long failures, long errors, long skipped) {
         Counts plus(Counts other) {
