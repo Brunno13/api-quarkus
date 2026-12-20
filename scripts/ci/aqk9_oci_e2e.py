@@ -155,6 +155,7 @@ class Lab:
         for i in (1, 2):
             apply("/migrations/V001__users_email_unique.js")
             apply("/migrations/V002__user_credentials.js")
+            apply("/migrations/V003__auth_sessions.js")
             apply("/check.js")
             report(f"MIGRATIONS_{i}_PASS")
         return cid
@@ -228,6 +229,8 @@ class Lab:
                     if mode == "PRIMARY":
                         for event in ("HTTP_LOGIN_JWT_RATE_LIMIT=PASS", "RBAC_PASS", "HMAC_COUNTERS_TTL_PASS"):
                             self.receive(probe, event)
+                    if mode == "SWITCH":
+                        self.receive(probe, "HTTP_SESSIONS=PASS")
                     if mode == "RETIRED":
                         self.receive(probe, "KID_ROTATION_PASS")
                     if mode == "STORE":

@@ -1,5 +1,6 @@
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
 import org.w3c.dom.Element
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -178,7 +179,29 @@ tasks.register<Test>("mongoIntegrationTest") {
         includeTags("mongodb-integration")
     }
 
+    // Never overwrite the conventional Quarkus report or append to its data.
+    val mongoData = layout.buildDirectory.file("jacoco-mongo.exec").get().asFile
+    systemProperty("quarkus.jacoco.data-file", mongoData.absolutePath)
+    systemProperty("quarkus.jacoco.report-location", layout.buildDirectory.dir("jacoco-mongo").get().asFile.absolutePath)
+    systemProperty("quarkus.jacoco.reuse-data-file", "true")
+    extensions.configure<JacocoTaskExtension> {
+        excludeClassLoaders = listOf("*QuarkusClassLoader")
+        destinationFile = mongoData
+    }
+    mustRunAfter(tasks.named("test"))
     outputs.upToDateWhen { false }
+}
+
+// Optional reporting only. The conventional check still uses its own 75%/68% gate.
+tasks.register<JacocoReport>("sessionCombinedCoverage") {
+    group = "verification"
+    dependsOn("test", "mongoIntegrationTest")
+    sourceSets(sourceSets.main.get())
+    executionData.setFrom(layout.buildDirectory.file("jacoco-quarkus.exec"), layout.buildDirectory.file("jacoco-mongo.exec"))
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
 }
 
 // AQK-17: lock application and test dependencies for security scanning.

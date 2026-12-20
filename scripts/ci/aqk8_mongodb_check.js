@@ -21,7 +21,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
 } else {
     requireCheck(process.env.AQK_VERIFY_SCHEMA === "after", "Missing schema check mode");
     const migrations = database.getCollection("schema_migrations");
-    for (const id of ["V001__users_email_unique", "V002__user_credentials"]) {
+    for (const id of ["V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions"]) {
         requireCheck(migrations.countDocuments({ _id: id }) === 1, "Missing migration record");
     }
     const email = database.users.getIndexes().find(index => index.name === "ux_users_email");
@@ -29,4 +29,11 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
         "Missing unique email index");
     requireCheck(database.user_credentials.getIndexes().some(index => index.name === "_id_" && index.key._id === 1),
         "Missing credential ID index");
+    // The OCI laboratory mounts this probe at /check.js and the migrations at /migrations.
+    const directory = __dirname === "/" ? "/migrations" : __dirname + "/../../db/migrations";
+    const contract = require(directory + "/auth_session_indexes.js");
+    const info = database.getCollectionInfos({name: "auth_sessions"})[0];
+    requireCheck(info && (!info.options.collation || info.options.collation.locale === "simple"),
+        "Invalid session collection collation");
+    contract.validate(database.auth_sessions.getIndexes());
 }

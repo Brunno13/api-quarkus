@@ -1,10 +1,15 @@
 package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.users.domain.User
+import java.util.UUID
 
 /** Implementations sign tokens using an externally managed key. */
 interface TokenIssuer {
-    fun issue(user: User): IssuedAccessToken
+    /** Issues the access token bound to [sessionId] through the `sid` claim. */
+    fun issue(
+        user: User,
+        sessionId: UUID,
+    ): IssuedAccessToken
 }
 
 class IssuedAccessToken(

@@ -68,9 +68,9 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 #### Planned delivery phases
 
-- [ ] **AQK-11 — API + Flutter authentication (2.22):** Integrate real login, define the refresh-token contract, implement rotation and replay protection, validate secure client-side token storage (Keychain/Keystore), and run joint negative and end-to-end tests.
+- [ ] **AQK-11 — API + Flutter authentication (2.22):** Integrate the session endpoints with Flutter, validate secure client-side token storage (Keychain/Keystore), and run joint negative and end-to-end tests.
 - [ ] **AQK-12 — Account, profile and avatar (2.23):** Implement authenticated self-profile retrieval and editing, configurable avatar storage, access control, file validation and removal, Flutter integration and end-to-end tests.
-- [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, logout, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
+- [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
 - [ ] **AQK-14 — End-to-end reusable templates (2.25):** Validate the integrated API and Flutter templates, including fork identity, authentication, profile management, OpenAPI contracts, CI/CD and deployment.
 
 #### Outstanding improvements and operational follow-ups
@@ -101,7 +101,7 @@ These items are not additional authorized delivery phases or a prescribed implem
 | Language & Build | **Kotlin 2.4.10**, **Gradle 9.8.1**, **Java 21 bytecode** | Validated |
 | Framework & DI | **Quarkus 3.40.1 LTS**, REST, Jackson, CDI / Arc | Validated |
 | Validation & Docs | Hibernate Validator, SmallRye OpenAPI / Swagger | Configured |
-| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001/V002, isolated integration and persistent production storage validated |
+| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001–V003 required for session support |
 | Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | External-key startup checks, one-time ADMIN bootstrap, persisted login, RS256 issuance and RBAC validated; staged RSA rotation supported, production rotation rehearsal pending |
 | Login protection | MongoDB fixed-window rate limiting, atomic counters, TTL, HMAC-SHA256, HTTP 429 | Isolated E2E and deployed identity/origin quotas, TTL and forged-header resistance validated; scheduled HMAC rotation supported, production rotation rehearsal pending |
 | Observability | SmallRye Health, JSON logging, external monitoring | Health/liveness/readiness and restricted access logging validated in private production; advanced observability and alert-delivery validation remain open |
@@ -141,7 +141,9 @@ src/main/kotlin/br/com/brunno/
 db/
 ├── migrations/
 │   ├── V001__users_email_unique.js
-│   └── V002__user_credentials.js
+│   ├── V002__user_credentials.js
+│   ├── V003__auth_sessions.js
+│   └── auth_session_indexes.js
 └── tests/
     ├── test_v001.sh
     └── test_v002.sh
@@ -218,15 +220,15 @@ and `info.version`. The API version is independent of the artifact version.
 - **Development and tests:** The ordinary `dev`/`test` configuration avoids an external MongoDB dependency. `users` HTTP tests use `UsersApiTestProfile` to enable the resource and inject an alternative test repository; `@TestSecurity` covers simulated identities, while separate JWT HTTP tests authenticate real signed Bearer tokens.
 - **Production:** Inject MongoDB connection settings securely at runtime using `MONGODB_URI` and `MONGODB_DATABASE` (the configured property expressions). Disposable MongoDB 8.0.32 HTTP E2E validation passed. The private reference deployment also validated authenticated MongoDB with a restricted application account, persistent storage, V001/V002, external secrets, HTTPS and restricted backend access. Manual encrypted application-database backups and isolated restores passed; definitive backups and full disaster recovery remain pending. Each fork must validate its own deployment.
 - **Mock login:** The `dev`/`test` `/auth/login` uses fixed development credentials and returns a non-functional example token. It is excluded from `prod`, where a distinct `/auth/login` resource authenticates persisted credentials and issues RS256 JWTs. The earlier `prod` HTTP 404 result applies only to the pre-2.13 build. **Never treat the mock as real authentication.**
-- **JWT and RBAC** use SmallRye JWT for RS256 signing and verification. Production tokens carry UUID `sub`, e-mail `upn`, `groups`, `iss`, `aud`, `iat`, `exp` and a `kid` header. See [production JWT settings](#production-login-and-jwt-key-configuration) and the [cutover and rotation procedure](#jwt-cutover-and-rsa-key-rotation).
-- **Remaining security work:** Operational JWT and HMAC rotation and secret lifecycle procedures, password recovery, refresh/revocation, session handling, browser-client validation of [CORS settings](#client-ip-and-browser-origins), abuse monitoring and further deployment hardening. Trusted-proxy handling and resistance to caller-supplied forwarding headers were validated in the private reference deployment; validate those controls again for each new topology.
+- **JWT and RBAC** use SmallRye JWT for RS256 signing and verification. Production tokens carry canonical lowercase UUIDs `sub` and `sid`, e-mail `upn`, `groups`, `iss`, `aud`, `iat`, `exp` and a `kid` header. See [production JWT settings](#production-login-and-jwt-key-configuration) and the [cutover and rotation procedure](#jwt-cutover-and-rsa-key-rotation).
+- **Remaining security work:** Operational JWT and HMAC rotation and secret lifecycle procedures, password recovery, device management and global revocation, browser-client validation of [CORS settings](#client-ip-and-browser-origins), abuse monitoring and further deployment hardening. Trusted-proxy handling and resistance to caller-supplied forwarding headers were validated in the private reference deployment; validate those controls again for each new topology.
 - Secrets must come from environment injection or a secret manager, never source control or logs.
 
 ### First ADMIN bootstrap (separate administrative artifact)
 
 The initial administrator is created **only via an interactive command**, never an HTTP endpoint. Its `@QuarkusMain(name = "bootstrap-admin")` entrypoint must be selected **at build time**, separately from the normal `build/quarkus-app/` API. This functionality is not intended as a public registration flow.
 
-**Preconditions:** provision a restricted MongoDB database and verify migrations V001/V002 before first use; verify there is no existing ADMIN or `admin_bootstrap` reservation; arrange maintenance access, backups and externally managed matching RSA keys; restrict the administrative runtime to the MongoDB network, with **no published HTTP ports**. Do not invoke bootstrap on an unfamiliar or previously used database.
+**Preconditions:** provision a restricted MongoDB database and verify migrations V001–V003 before first use; verify there is no existing ADMIN or `admin_bootstrap` reservation; arrange maintenance access, backups and externally managed matching RSA keys; restrict the administrative runtime to the MongoDB network, with **no published HTTP ports**. Do not invoke bootstrap on an unfamiliar or previously used database.
 
 Example build on Linux/macOS from the repository root (use equivalent process environment variables on PowerShell):
 
@@ -251,7 +253,7 @@ For each MongoDB database, `admin_bootstrap` receives a permanent `_id = "initia
 
 ### Production login and JWT key configuration
 
-The `prod` resource accepts `POST /auth/login` with `email` and `password`, reserves rate-limit capacity **before** checking persisted BCrypt credentials or issuing JWTs, and returns `accessToken`, `tokenType` (`Bearer`), `expiresIn` (seconds), and `user` (`id` as UUID string, `name`, `email`, `roles`). Invalid credentials return **401**, exceeded quotas return **429**, and request validation failures return **400**. No password hash is returned. The `dev`/`test` mock is a separate build-profile resource.
+The `prod` resource accepts `POST /auth/login` with `email` and `password`, reserves rate-limit capacity **before** checking persisted BCrypt credentials or issuing JWTs, and returns `accessToken`, `tokenType` (`Bearer`), `expiresIn` (seconds), `refreshToken`, `refreshTokenExpiresAt`, `sessionExpiresAt` and `user` (`id` as UUID string, `name`, `email`, `roles`). Invalid credentials return **401**, exceeded quotas return **429**, and request validation failures return **400**. No password hash is returned. The `dev`/`test` mock is a separate build-profile resource.
 
 | Runtime setting | Source / behavior |
 |---|---|
@@ -263,15 +265,17 @@ The `prod` resource accepts `POST /auth/login` with `email` and `password`, rese
 | `JWT_AUDIENCE` | Required single audience identifier for this API in `prod`. Use the same value for signing and verification across replicas. |
 | `APP_AUTH_JWT_PRIVATE_KEY_PATH` | Quarkus environment mapping for `app.auth.jwt.private-key-path`; absolute path or `file:` URI to an **unencrypted PKCS#8** RSA `BEGIN PRIVATE KEY` PEM |
 | `APP_AUTH_JWT_ACCESS_TOKEN_TTL_SECONDS` | Optional mapping for `app.auth.jwt.access-token-ttl-seconds`; defaults to **900**, valid range **1–3600** seconds |
+| `APP_AUTH_SESSION_ABSOLUTE_TTL_SECONDS` | Fixed deadline from login, default 2592000 (30 days), range 60–31536000 |
+| `APP_AUTH_SESSION_IDLE_TTL_SECONDS` | Sliding window from login or refresh, default 604800 (7 days), range 60–2592000, at most the absolute lifetime |
 | `MP_JWT_VERIFY_CLOCK_SKEW` | Verification tolerance in seconds (`mp.jwt.verify.clock.skew`). Defaults to **60**. Set **0** for strict expiration. Negative values prevent production startup. |
 
 Keys must be RSA **2048 bits or stronger** (3072 recommended). Mount the PEM files outside the repository and restrict access to the runtime identity. Both the API and bootstrap CLI validate the active key pair at startup. An invalid or missing required key, mismatched pair, or invalid or duplicate secondary key prevents startup. The secondary public key is for verification only. Keys are loaded once per process.
 
 #### Access token lifecycle
 
-`POST /auth/login` returns a reusable Bearer JWT with a fixed lifetime. Only a new login can issue another access token today. Clear the local token on logout. A new login, password reset, role change or shorter issuance lifetime leaves the original JWT and its embedded roles intact. A copied token may still work until expiration plus verifier tolerance, provided its key, issuer and audience remain trusted.
+`POST /auth/login` returns a reusable Bearer JWT with a fixed lifetime. Use `POST /auth/refresh` to rotate the single-use refresh token. Confirm identity with `GET /auth/session` and revoke renewal with `POST /auth/logout`. Both session operations require the access JWT. A new login, password reset, role change or shorter issuance lifetime leaves the original JWT and its embedded roles intact. A copied token may still work until expiration plus verifier tolerance, provided its key, issuer and audience remain trusted.
 
-Read the [token lifecycle contract](docs/token-lifecycle.md) for client behavior, incident handling and the planned single-use refresh and session revocation rules. The current API has no refresh, logout or session-management endpoints.
+Apply V001, V002 and V003 in order before enabling traffic. Keep `auth_session_indexes.js` beside V003. Both V003 and CI check all session index options before accepting the schema. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry and compatibility rules.
 
 #### JWT cutover and RSA key rotation
 
@@ -294,6 +298,15 @@ Wait before retirement for the longest lifetime issued with A plus the configure
 
 **Compromise:** Immediately remove the compromised key from signing and verification on every replica. Drain any replica that still trusts it. Require a new login for affected clients and exclude the compromised key from rollback configurations.
 
+#### Session recovery for mobile clients
+
+Use `expiresIn` for the JWT timer. Session deadlines use UTC millisecond precision.
+`refreshTokenExpiresAt` slides up to the fixed `sessionExpiresAt`, which matches
+`GET /auth/session`'s `expiresAt`. Serialize renewal, store both tokens atomically
+in Keychain or Keystore-backed secure storage and keep them out of ObjectBox.
+After a lost exchange or HTTP 500 during refresh, clear local credentials and
+sign in again. Follow the [operation-specific recovery rules](docs/token-lifecycle.md#mobile-client-requirements).
+
 #### Example login response
 
 ```json
@@ -301,6 +314,9 @@ Wait before retirement for the longest lifetime issued with A plus the configure
   "accessToken": "<signed-rs256-jwt>",
   "tokenType": "Bearer",
   "expiresIn": 900,
+  "refreshToken": "<opaque-single-use-value>",
+  "refreshTokenExpiresAt": "2027-01-08T12:00:00Z",
+  "sessionExpiresAt": "2027-01-31T12:00:00Z",
   "user": {
     "id": "<uuid>",
     "name": "Example User",
@@ -491,8 +507,17 @@ export MONGODB_URI='mongodb://localhost:27017'
 export MONGODB_DATABASE='api_quarkus_it_users'
 mongosh --norc --nodb --quiet --file db/migrations/V001__users_email_unique.js &&
   mongosh --norc --nodb --quiet --file db/migrations/V002__user_credentials.js &&
+  mongosh --norc --nodb --quiet --file db/migrations/V003__auth_sessions.js &&
   bash ./gradlew mongoIntegrationTest --no-build-cache --console=plain
 ```
+
+With the same isolated server and migrations, run
+`bash ./gradlew clean check sessionCombinedCoverage` for additional coverage evidence.
+The conventional gate still uses only `build/jacoco-quarkus.exec` with thresholds of
+75% lines and 68% branches. Integration writes `build/jacoco-mongo.exec` and
+`build/jacoco-mongo/`. The optional report merges both data sets by class and probe
+in `build/reports/jacoco/sessionCombinedCoverage/`. Run both suites from one revision
+in the same workspace. Separate Woodpecker jobs keep their independent gates.
 
 User e-mails are normalized (trim + `Locale.ROOT` lowercase). The migration `db/migrations/V001__users_email_unique.js` creates a unique `ux_users_email` index on the `users` collection and records its application in `schema_migrations`. The migration and its explicit destructive-test harness (`db/tests/test_v001.sh`) were validated with idempotency and negative cases. **Never run the destructive test harness on production data.**
 
@@ -504,9 +529,9 @@ provide an isolated workflow network. The service stores data in its container l
 Woodpecker owns service teardown, including on failure and cancellation.
 
 The preparation step checks readiness, the pipeline-specific data path and the absence
-of application databases before applying V001 and V002 twice. The Java 21 step runs
+of application databases before applying V001, V002 and V003 twice. The Java 21 step runs
 the integration task from a clean build and validates fresh JUnit XML. The baseline
-is five suites and 27 tests. Each suite must meet its own minimum with no failures,
+is six suites and 44 tests, including 17 session repository tests. Each suite must meet its own minimum with no failures,
 errors or skips. Update the suite inventory and fixtures together when coverage changes.
 Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
 without a database. The integration workflow runs separately from `check` and HTTP E2E.

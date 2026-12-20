@@ -4,13 +4,18 @@ import br.com.brunno.features.auth.api.dto.LoginRequest
 import br.com.brunno.features.auth.application.AuthenticatePersistedUserUseCase
 import br.com.brunno.features.auth.application.InvalidCredentialsException
 import br.com.brunno.features.auth.application.IssuedAccessToken
+import br.com.brunno.features.auth.application.IssuedRefreshToken
 import br.com.brunno.features.auth.application.LoginAttemptDecision
 import br.com.brunno.features.auth.application.LoginAttemptRateLimiter
 import br.com.brunno.features.auth.application.LoginPersistedUserUseCase
 import br.com.brunno.features.auth.application.LoginRateLimitAdmissionService
 import br.com.brunno.features.auth.application.LoginRateLimitExceededException
 import br.com.brunno.features.auth.application.PasswordHasher
+import br.com.brunno.features.auth.application.RefreshTokenGenerator
+import br.com.brunno.features.auth.application.SessionPolicy
 import br.com.brunno.features.auth.application.TokenIssuer
+import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.UserCredential
 import br.com.brunno.features.auth.domain.UserCredentialRepository
 import br.com.brunno.features.users.domain.User
@@ -31,6 +36,9 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.lang.reflect.Proxy
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.logging.Handler
 import java.util.logging.LogRecord
@@ -96,6 +104,7 @@ class ProductionAuthResourceUnitTest {
             resource(RecordingIssuer())
                 .login(LoginRequest("admin@example.com", "valid-password"), httpRequest())
         assertFalse(response.toString().contains(response.accessToken))
+        assertFalse(response.toString().contains(response.refreshToken))
         assertFalse(response.toString().contains(response.user.email))
         assertFalse(response.user.toString().contains(response.user.email))
         assertTrue(response.toString().contains("[REDACTED]"))
@@ -333,16 +342,52 @@ class ProductionAuthResourceUnitTest {
             LoginPersistedUserUseCase(
                 AuthenticatePersistedUserUseCase(users, credentials, hasher),
                 issuer,
+                RecordingSessions(),
+                FixedRefreshGenerator(),
+                SessionPolicy(2_592_000L, 604_800L),
+                Clock.fixed(Instant.parse("2026-12-19T21:00:00Z"), ZoneOffset.UTC),
             ),
             LoginRateLimitAdmissionService(limiter),
         )
+    }
+
+    private class RecordingSessions : AuthSessionRepository {
+        override fun create(session: AuthSession): AuthSession = session
+
+        override fun findById(id: UUID): AuthSession? = null
+
+        override fun findByTokenHash(tokenHash: String): AuthSession? = null
+
+        override fun rotateCurrentTokenHash(
+            sessionId: UUID,
+            expectedCurrentHash: String,
+            newTokenHash: String,
+            now: Instant,
+            idleExpiresAt: Instant,
+        ): AuthSession? = null
+
+        override fun revokeIfActive(
+            sessionId: UUID,
+            now: Instant,
+        ): Boolean = false
+    }
+
+    private class FixedRefreshGenerator : RefreshTokenGenerator {
+        private val issued = IssuedRefreshToken("fixed-refresh-token", "b".repeat(64))
+
+        override fun generate(): IssuedRefreshToken = issued
+
+        override fun hash(rawToken: String): String = issued.tokenHash
     }
 
     private class RecordingIssuer : TokenIssuer {
         var calls = 0
         var fail = false
 
-        override fun issue(user: User): IssuedAccessToken {
+        override fun issue(
+            user: User,
+            sessionId: UUID,
+        ): IssuedAccessToken {
             calls++
             if (fail) throw IllegalStateException("Signing unavailable")
             return IssuedAccessToken("signed-jwt-for-test", 900L)

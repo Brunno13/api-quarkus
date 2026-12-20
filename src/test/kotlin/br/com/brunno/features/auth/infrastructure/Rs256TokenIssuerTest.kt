@@ -31,11 +31,12 @@ class Rs256TokenIssuerTest {
             roles = setOf(UserRole.USER, UserRole.ADMIN),
         )
     private val clock = Clock.fixed(Instant.parse("2026-11-14T18:00:00Z"), ZoneOffset.UTC)
+    private val sessionId = UUID.fromString("00000000-0000-0000-0000-000000000456")
     private val json = ObjectMapper()
 
     @Test
     fun `issues RS256 token with UUID subject persisted roles issuer and exact lifetime`() {
-        val issued = issuer().issue(user)
+        val issued = issuer().issue(user, sessionId)
         val parts = issued.accessToken.split('.')
         assertEquals(3, parts.size)
 
@@ -50,6 +51,7 @@ class Rs256TokenIssuerTest {
         assertEquals(user.id.toString(), payload["sub"].asText())
         assertEquals(user.email, payload["upn"].asText())
         assertEquals(setOf("USER", "ADMIN"), payload["groups"].map { it.asText() }.toSet())
+        assertEquals(sessionId.toString(), payload["sid"].asText())
         assertEquals(clock.instant().epochSecond, payload["iat"].asLong())
         assertEquals(clock.instant().epochSecond + 900, payload["exp"].asLong())
         assertEquals(900L, issued.expiresInSeconds)
@@ -58,7 +60,7 @@ class Rs256TokenIssuerTest {
 
     @Test
     fun `token signature cannot be verified with another RSA public key`() {
-        val token = issuer().issue(user).accessToken
+        val token = issuer().issue(user, sessionId).accessToken
         val otherKeys = generateKeys()
 
         assertTrue(verify(token, signingKeys.public))
@@ -67,7 +69,7 @@ class Rs256TokenIssuerTest {
 
     @Test
     fun `tampering with signed JWT payload invalidates signature`() {
-        val token = issuer().issue(user).accessToken
+        val token = issuer().issue(user, sessionId).accessToken
         val parts = token.split('.')
         val alteredPayload =
             Base64
@@ -102,7 +104,7 @@ class Rs256TokenIssuerTest {
 
     @Test
     fun `issued token string representation does not expose the bearer token`() {
-        val token = issuer().issue(user)
+        val token = issuer().issue(user, sessionId)
         assertFalse(token.toString().contains(token.accessToken))
         assertTrue(token.toString().contains("[REDACTED]"))
     }

@@ -7,6 +7,7 @@ import io.smallrye.jwt.algorithm.SignatureAlgorithm
 import io.smallrye.jwt.build.Jwt
 import java.security.interfaces.RSAPrivateKey
 import java.time.Clock
+import java.util.UUID
 
 class JwtTokenPolicy(
     val issuer: String,
@@ -41,7 +42,10 @@ class Rs256TokenIssuer internal constructor(
         }
     }
 
-    override fun issue(user: User): IssuedAccessToken {
+    override fun issue(
+        user: User,
+        sessionId: UUID,
+    ): IssuedAccessToken {
         val issuedAt = clock.instant().epochSecond
         val expiresAt = Math.addExact(issuedAt, policy.ttlSeconds)
 
@@ -53,6 +57,7 @@ class Rs256TokenIssuer internal constructor(
                 .subject(user.id.toString())
                 .upn(user.email)
                 .groups(user.roles.map { it.name }.toSet())
+                .claim("sid", sessionId.toString())
                 .claim("iat", issuedAt)
                 .claim("exp", expiresAt)
                 .jws()

@@ -20,6 +20,16 @@ class LabTest(unittest.TestCase):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
 
+    def test_sessions_migration_is_trusted_and_applied_on_both_passes(self):
+        import aqk9_worker as worker
+        migrations = ["V001__users_email_unique.js", "V002__user_credentials.js", "V003__auth_sessions.js"]
+        for name in [*migrations, "auth_session_indexes.js"]:
+            self.assertIn("db/migrations/" + name, worker.ASSETS)
+        with patch.object(self.lab, "create", return_value=CONTAINER):
+            self.lab.mongo()
+        files = [c.args[-1] for c in self.lab.docker.call_args_list if "--file" in c.args]
+        self.assertEqual(files, ["/check.js"] + (["/migrations/" + m for m in migrations] + ["/check.js"]) * 2)
+
     def test_rejects_tags_non_arm64_and_unexpected_user(self):
         for value in ("image:latest", "sha256:abc", IMAGE + "0"):
             with self.assertRaisesRegex(RuntimeError, "image_id"):

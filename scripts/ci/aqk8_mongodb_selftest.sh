@@ -47,6 +47,10 @@ suite MongoUserCredentialRepositoryIntegrationTest 4
 suite MongoInitialAdminBootstrapIntegrationTest 7
 suite MongoInitialAdminBootstrapCdiIntegrationTest 2
 suite MongoLoginAttemptRateLimiterIntegrationTest 9
+reject 'missing MongoDB suite' "${check[@]}"
+suite MongoAuthSessionRepositoryIntegrationTest 16
+reject 'TEST_REPORT=FAIL' "${check[@]}"
+suite MongoAuthSessionRepositoryIntegrationTest 17
 "${check[@]}" >/dev/null
 
 # A different suite cannot make up for a missing report or a partial run.

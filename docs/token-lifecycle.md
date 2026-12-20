@@ -1,13 +1,29 @@
 # Token lifecycle
 
-## Current production contract
+## Production profile
 
-Only [`POST /auth/login`](../README.md#production-login-and-jwt-key-configuration)
-issues an access token. The development and test mock returns a nonfunctional
-example. The production response contains `accessToken`, `tokenType` (`Bearer`),
-`expiresIn` and `user`. It supplies neither a refresh token nor a session cookie.
-Login POST responses include `Cache-Control: no-store` and `Pragma: no-cache`.
-Clients and reverse proxies must not persist the token response in HTTP caches.
+[`POST /auth/login`](../README.md#production-login-and-jwt-key-configuration) opens a new session.
+`POST /auth/refresh` accepts a JSON object with the single-use `refreshToken` and needs no
+Authorization header. Both return `accessToken`, `tokenType` (Bearer), `expiresIn`,
+`refreshToken`, `refreshTokenExpiresAt`, `sessionExpiresAt` and `user`. No cookie is issued.
+The development and test mock credentials cannot establish a production session.
+All four auth routes send `Cache-Control: no-store` and `Pragma: no-cache`.
+
+Each refresh token contains 256 random bits encoded as unpadded Base64url. MongoDB stores
+only SHA-256 hashes. Both deadlines use UTC at BSON millisecond precision. JWT NumericDate remains in seconds. `sessionExpiresAt` stays fixed
+(default 30 days from login). `refreshTokenExpiresAt` is the earlier of that deadline
+and the idle deadline (default 7 days from login or the latest successful rotation).
+Ordinary API calls do not reset inactivity. The server checks expiry independently of TTL cleanup.
+After 10,000 successful rotations the next exchange ends the session and requires login.
+This bounds each session's history while keeping every consumed hash available for replay detection.
+
+`GET /auth/session` requires a Bearer JWT and returns `user`, `sessionId` and the absolute
+`expiresAt` for an active session. `POST /auth/logout` uses the same credentials and returns
+204 even if the stored session is already revoked. Both routes return 401 for an invalid JWT
+or a legacy JWT without `sid`, and 404 for a missing or foreign session. Identity lookup
+also returns 404 for an inactive session. Sign in again to upgrade legacy credentials.
+Clients that ignore additional login fields can continue using access tokens alone.
+The older v1.1.0 server only supports login.
 
 Send the access token in the `Authorization` header using the Bearer scheme over
 HTTPS. Keep it out of URLs, logs, analytics and ordinary application storage.
@@ -26,19 +42,19 @@ another client holding a copy. It does not detect access-token replay.
   for clock differences. The default is 60 seconds. An explicit
   `MP_JWT_VERIFY_CLOCK_SKEW=0` enforces strict expiry. Keep this setting
   consistent across replicas. Never add the tolerance to the client's timer.
-- **Renewal.** Ask the user to sign in again. Never submit an access token as a
-  refresh credential, store the user's password for silent login or retry a
-  rejected request indefinitely.
-- **Logout.** Discard the local token and clear authenticated client state.
-  There is no server logout, per-token denylist, refresh or device API today.
+- **Renewal.** Rotate once and save the complete replacement atomically. A malformed
+  request returns 400. A rejected refresh returns 401. Reuse revokes the active chain.
+  Expired credentials are rejected even if their documents still exist.
+- **Logout.** Call the server with the access JWT, then clear local credentials.
+  If the server cannot confirm logout, local removal alone leaves renewal unconfirmed.
 
 | Result | Client action |
 |---|---|
-| Protected request returns 401 | Discard the rejected token and request a new login. A token can be rejected before its expected deadline. |
+| Protected request returns 401 | Refresh once if eligible. If renewal fails, sign in again. Never loop. |
 | Protected request returns 403 | Check permissions or browser origin policy. Repeating the login is not a general fix for denied access. |
 | Login returns 401 | Show a generic credentials error. |
 | Login returns 429 | Observe `Retry-After` in seconds before trying again. |
-| Login returns 400 or 500 | Follow the [login error contract](../README.md#production-login-errors). No new token was issued. |
+| Login returns 400 or 500 | Follow the [login error contract](../README.md#production-login-errors). No usable token pair was returned. |
 
 ### Already issued tokens
 
@@ -48,8 +64,8 @@ still apply its own resource checks.
 
 | Event | Effect on an outstanding access token |
 |---|---|
-| Another login or local logout | Other copies remain usable. Multiple tokens can be valid simultaneously. |
-| Password change, administrator recovery or role change | The signed claims remain intact. An old ADMIN token can still authorize administrative requests after a downgrade. A new login reads the current roles. |
+| Another login, refresh, reuse detection or logout | Other copies remain usable. Multiple tokens can be valid simultaneously. |
+| Password change, administrator recovery or role change | The signed claims remain intact. An old ADMIN token can still authorize administrative requests after a downgrade. Login and refresh read current roles. |
 | Restart or change to `APP_AUTH_JWT_ACCESS_TOKEN_TTL_SECONDS` | The original expiration remains in force. The new lifetime applies only to newly issued tokens. |
 | Change to verifier tolerance | The new tolerance applies when validating outstanding tokens. |
 | Change to trusted issuer or audience | Tokens that no longer match are rejected. |
@@ -65,39 +81,43 @@ can still be accepted. Password replacement alone cannot invalidate a copy.
 For signing-key compromise, follow the [emergency key removal procedure](../README.md#jwt-cutover-and-rsa-key-rotation)
 on every replica. This affects all clients using that key.
 
-## Planned contract for future releases
+## Mobile client requirements
 
-The following rules define future behavior. No routes or response fields for
-these operations are available in the current release.
+1. Store the credential pair, account binding and deadlines as one secure record.
+   Use iOS Keychain or Android Keystore-backed encrypted storage. Never place tokens
+   in ObjectBox, ordinary preferences, backups, crash reports, analytics or logs.
+2. On restart, read the secure record. If the effective refresh deadline has passed,
+   clear it and ask for login. Otherwise use a valid access JWT to call
+   `GET /auth/session`. If the JWT expired, rotate once first. Confirm the returned
+   identity and session before restoring authenticated state. A transient lookup
+   failure leaves identity unconfirmed. A legacy JWT without `sid` requires login.
+3. Serialize exchanges per session. All waiting requests share one refresh result.
+   Replace both credentials and deadlines atomically. Discard late results after
+   logout or account change. Retry a protected call at most once and only when
+   replaying it is safe. Never intercept login, logout or refresh to renew recursively.
+4. An exchange consumes exactly one credential. Reuse revokes its active chain,
+   including the latest replacement. Other logins are independent. If the response
+   is lost or secure storage fails, forget the pair and sign in again. Never
+   resubmit the old credential. A signing failure after rotation triggers revocation.
+   Even if MongoDB becomes unavailable before that write, the original hash remains
+   consumed. Rolling it back would permit reuse.
+5. For logout, cancel queued refreshes, send the JWT once to `POST /auth/logout`
+   and clear all local state even when offline. A 204 confirms revocation. An
+   unavailable API, timeout or invalid JWT leaves remote revocation unconfirmed.
+   Tell the user when this happens. Never retain a credential just to retry logout.
 
-### Login, refresh and logout with Flutter (2.22)
+| Result | Recovery |
+|---|---|
+| 400 on login or refresh | Correct the input or client payload. Do not loop. Start a new login if the stored record is unusable. |
+| 401 on login or refresh | Show a generic login failure or clear the rejected refresh session and sign in again. |
+| 401 on identity or protected calls | Only a client with a usable refresh credential can rotate once. An old JWT without sid requires login. |
+| 403 on protected calls | Respect the denial. Do not trigger refresh. |
+| 404 on identity or logout | The session cannot be confirmed. Clear local state. A missing business resource does not imply session expiry. |
+| 429 on login | Respect Retry-After in seconds. Avoid automatic attempts. |
+| 500 or transport failure | Login may be retried by the user. On refresh assume the credential may be consumed. Require a new login. Retry identity lookup with bounded backoff. Always finish local logout. |
 
-1. Keep refresh credentials in platform secure storage. Exclude tokens from
-   ObjectBox, logs, backups of ordinary application data and diagnostics.
-2. A refresh credential is single-use. A successful exchange consumes it
-   atomically, issues a new access token and replaces the refresh credential.
-   All replacements descended from the same login form one session's chain.
-3. Reuse of a consumed refresh credential rejects the exchange and revokes
-   that chain, including its most recent replacement. Require a new login for
-   the affected session. Other sessions remain independent. This follows the
-   [refresh rotation guidance in RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2).
-4. Serialize refresh attempts per session. Two concurrent exchanges cannot
-   both succeed. If the result of an exchange is lost, do not blindly retry
-   the old credential. Require sign-in if the replacement cannot be recovered.
-5. Logout revokes further refresh for the current session and clears local
-   credentials. A local deletion alone cannot confirm server revocation.
+## Planned device management (2.24)
 
-### Device sessions and revocation (2.24)
-
-Users can list only their own sessions. Revoking one session stops refresh
-for that session. Global logout stops refresh for all of the user's sessions.
-Clients must reflect the revoked state and request sign-in when needed.
-
-**Residual access applies to both phases.** Rotation, reuse detection, logout
-and session revocation prevent further renewal within their scope. Previously
-issued access JWTs remain subject to the validation rules above until expiry
-or loss of trust. Immediate per-session invalidation of access JWTs would
-require a separate change to the verifier.
-
-Refresh credential format, lifetimes, wire schemas and device metadata remain
-implementation decisions for those phases.
+Session listing and remote revocation of one or all devices remain planned.
+Current logout prevents renewal for the current session. JWTs already issued
+remain subject to normal verification, including expiry and clock skew.
