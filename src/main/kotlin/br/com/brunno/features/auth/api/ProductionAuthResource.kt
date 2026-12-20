@@ -49,8 +49,10 @@ class ProductionAuthResource(
     @Operation(
         summary = "Login",
         description =
-            "Issues a fixed-lifetime RS256 Bearer access token. Sign in again to obtain a new token. " +
-                "A new login does not revoke earlier tokens. No refresh token or session cookie is issued.",
+            "Authenticates persisted credentials and opens a refresh session. Returns a fixed-lifetime " +
+                "RS256 Bearer access token and an opaque refresh token stored server-side as a hash. " +
+                "Rotate the session with POST /auth/refresh; a new login does not revoke earlier " +
+                "sessions. No session cookie is issued.",
     )
     @APIResponse(
         responseCode = "200",
@@ -113,26 +115,20 @@ class ProductionAuthResource(
     @ServerExceptionMapper
     fun loginError(failure: Exception): Response =
         when (failure) {
-            is InvalidCredentialsException -> credentialsMapper.toResponse(failure)
-            is LoginRateLimitExceededException -> rateLimitMapper.toResponse(failure)
-            is ConstraintViolationException, is MismatchedInputException -> invalidRequest()
-            is WebApplicationException -> httpError(failure)
-            else -> failedLogin()
-        }
+            is InvalidCredentialsException -> {
+                credentialsMapper.toResponse(failure)
+            }
 
-    // The Quarkus JSON reader also wraps malformed input in a plain WebApplicationException.
-    private fun httpError(failure: WebApplicationException): Response =
-        when (failure.response.status) {
-            Response.Status.BAD_REQUEST.statusCode -> {
+            is LoginRateLimitExceededException -> {
+                rateLimitMapper.toResponse(failure)
+            }
+
+            is ConstraintViolationException, is MismatchedInputException -> {
                 invalidRequest()
             }
 
-            Response.Status.NOT_ACCEPTABLE.statusCode -> {
-                errorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
-            }
-
-            Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
-                errorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
+            is WebApplicationException -> {
+                AuthApiErrors.httpError(failure, ::invalidRequest, ::failedLogin)
             }
 
             else -> {
@@ -140,22 +136,12 @@ class ProductionAuthResource(
             }
         }
 
-    private fun invalidRequest(): Response = errorResponse(Response.Status.BAD_REQUEST, "Invalid login request")
+    private fun invalidRequest(): Response = AuthApiErrors.badRequest("Invalid login request")
 
     private fun failedLogin(): Response {
         log.error("Login processing failed")
-        return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Login processing failed")
+        return AuthApiErrors.errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Login processing failed")
     }
-
-    private fun errorResponse(
-        status: Response.Status,
-        detail: String,
-    ): Response =
-        Response
-            .status(status)
-            .type(MediaType.APPLICATION_JSON_TYPE)
-            .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
-            .build()
 
     private companion object {
         val log: Logger = Logger.getLogger(ProductionAuthResource::class.java)

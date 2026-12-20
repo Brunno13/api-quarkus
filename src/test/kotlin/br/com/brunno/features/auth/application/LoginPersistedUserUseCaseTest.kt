@@ -1,5 +1,8 @@
 package br.com.brunno.features.auth.application
 
+import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionRepository
+import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.domain.UserCredential
 import br.com.brunno.features.auth.domain.UserCredentialRepository
 import br.com.brunno.features.users.domain.User
@@ -7,10 +10,14 @@ import br.com.brunno.features.users.domain.UserRepository
 import br.com.brunno.features.users.domain.UserRole
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 class LoginPersistedUserUseCaseTest {
@@ -21,77 +28,101 @@ class LoginPersistedUserUseCaseTest {
             email = "person@example.com",
             roles = setOf(UserRole.USER, UserRole.ADMIN),
         )
+    private val now = Instant.parse("2026-12-19T21:00:00Z")
+    private val policy = SessionPolicy(2_592_000L, 604_800L)
 
     @Test
-    fun `valid credentials issue a token for the persisted user`() {
+    fun `valid credentials open a session and issue a token bound to it`() {
         val issuer = RecordingIssuer()
-        val useCase = useCase(user, credential(), issuer)
+        val sessions = RecordingSessions()
+        val generator = FixedGenerator()
+        val useCase = useCase(user, credential(), issuer, sessions, generator)
 
         val result = useCase.execute("  PERSON@EXAMPLE.COM  ", "correct-password")
 
         assertSame(user, result.user)
         assertSame(user, issuer.issuedFor)
+        assertEquals(result.session.id, issuer.issuedSessionId)
         assertEquals(1, issuer.calls)
         assertEquals("signed-test-token", result.token.accessToken)
         assertEquals(900L, result.token.expiresInSeconds)
         assertEquals(user.id, result.user.id)
         assertEquals(setOf(UserRole.USER, UserRole.ADMIN), result.user.roles)
+
+        assertEquals(1, sessions.created.size)
+        val created = sessions.created.single()
+        assertEquals(user.id, created.userId)
+        assertEquals(generator.issued.tokenHash, created.currentTokenHash)
+        assertEquals(AuthSessionStatus.ACTIVE, created.status)
+        assertEquals(now, created.createdAt)
+        assertEquals(now.plusSeconds(policy.absoluteTtlSeconds), created.absoluteExpiresAt)
+        assertEquals(now.plusSeconds(policy.idleTtlSeconds), created.idleExpiresAt)
+        assertSame(generator.issued, result.refreshToken)
     }
 
     @Test
-    fun `wrong password never invokes token issuer`() {
+    fun `wrong password never opens a session or issues a token`() {
         val issuer = RecordingIssuer()
-        val useCase = useCase(user, credential(), issuer)
+        val sessions = RecordingSessions()
+        val useCase = useCase(user, credential(), issuer, sessions, FixedGenerator())
 
         assertThrows(InvalidCredentialsException::class.java) {
             useCase.execute("person@example.com", "wrong-password")
         }
 
         assertEquals(0, issuer.calls)
+        assertTrue(sessions.created.isEmpty())
     }
 
     @Test
-    fun `unknown user never invokes token issuer`() {
+    fun `unknown user never opens a session or issues a token`() {
         val issuer = RecordingIssuer()
-        val useCase = useCase(null, null, issuer)
+        val sessions = RecordingSessions()
+        val useCase = useCase(null, null, issuer, sessions, FixedGenerator())
 
         assertThrows(InvalidCredentialsException::class.java) {
             useCase.execute("missing@example.com", "correct-password")
         }
 
         assertEquals(0, issuer.calls)
+        assertTrue(sessions.created.isEmpty())
     }
 
     @Test
-    fun `user without credentials never invokes token issuer`() {
+    fun `user without credentials never opens a session or issues a token`() {
         val issuer = RecordingIssuer()
-        val useCase = useCase(user, null, issuer)
+        val sessions = RecordingSessions()
+        val useCase = useCase(user, null, issuer, sessions, FixedGenerator())
 
         assertThrows(InvalidCredentialsException::class.java) {
             useCase.execute("person@example.com", "correct-password")
         }
 
         assertEquals(0, issuer.calls)
+        assertTrue(sessions.created.isEmpty())
     }
 
     @Test
-    fun `malformed email never invokes token issuer`() {
+    fun `malformed email never opens a session or issues a token`() {
         val issuer = RecordingIssuer()
-        val useCase = useCase(user, credential(), issuer)
+        val sessions = RecordingSessions()
+        val useCase = useCase(user, credential(), issuer, sessions, FixedGenerator())
 
         assertThrows(InvalidCredentialsException::class.java) {
             useCase.execute("not-an-email", "correct-password")
         }
 
         assertEquals(0, issuer.calls)
+        assertTrue(sessions.created.isEmpty())
     }
 
     @Test
-    fun `token issuer failure remains an operational error`() {
+    fun `token issuer failure remains an operational error after the session is stored`() {
         val issuer = RecordingIssuer()
+        val sessions = RecordingSessions()
         val failure = IllegalStateException("signing key unavailable")
         issuer.error = failure
-        val useCase = useCase(user, credential(), issuer)
+        val useCase = useCase(user, credential(), issuer, sessions, FixedGenerator())
 
         val thrown =
             assertThrows(IllegalStateException::class.java) {
@@ -100,6 +131,27 @@ class LoginPersistedUserUseCaseTest {
 
         assertSame(failure, thrown)
         assertEquals(1, issuer.calls)
+        // The session exists but its token was never delivered; expiry cleanup
+        // removes it. No credential material is returned to the caller.
+        assertEquals(1, sessions.created.size)
+    }
+
+    @Test
+    fun `session store failure fails closed before token issuance`() {
+        val issuer = RecordingIssuer()
+        val sessions =
+            RecordingSessions().apply {
+                failure = IllegalStateException("session store unavailable")
+            }
+        val useCase = useCase(user, credential(), issuer, sessions, FixedGenerator())
+
+        val thrown =
+            assertThrows(IllegalStateException::class.java) {
+                useCase.execute("person@example.com", "correct-password")
+            }
+
+        assertEquals("session store unavailable", thrown.message)
+        assertEquals(0, issuer.calls)
     }
 
     @Test
@@ -116,15 +168,29 @@ class LoginPersistedUserUseCaseTest {
     }
 
     @Test
-    fun `application results do not expose bearer token or user email in strings`() {
+    fun `application results do not expose bearer or refresh token material in strings`() {
         val token = IssuedAccessToken("private-signed-token", 900L)
-        val session = AuthenticatedSession(user, token)
+        val refresh = IssuedRefreshToken("private-refresh-token", "a".repeat(64))
+        val session =
+            AuthSession.open(
+                userId = user.id,
+                currentTokenHash = refresh.tokenHash,
+                now = now,
+                absoluteExpiresAt = now.plusSeconds(policy.absoluteTtlSeconds),
+                idleExpiresAt = now.plusSeconds(policy.idleTtlSeconds),
+            )
+        val result = AuthenticatedSession(user, token, session, refresh)
 
         assertFalse(token.toString().contains(token.accessToken))
         assertTrue(token.toString().contains("[REDACTED]"))
-        assertFalse(session.toString().contains(token.accessToken))
-        assertFalse(session.toString().contains(user.email))
-        assertTrue(session.toString().contains("[REDACTED]"))
+        assertFalse(refresh.toString().contains(refresh.token))
+        assertFalse(refresh.toString().contains(refresh.tokenHash))
+        assertFalse(result.toString().contains(token.accessToken))
+        assertFalse(result.toString().contains(refresh.token))
+        assertFalse(result.toString().contains(refresh.tokenHash))
+        assertFalse(result.toString().contains(user.email))
+        assertTrue(result.toString().contains("[REDACTED]"))
+        assertNotEquals(refresh.token, session.currentTokenHash)
     }
 
     private fun credential(): UserCredential = UserCredential(user.id, "stored-bcrypt-hash")
@@ -133,6 +199,8 @@ class LoginPersistedUserUseCaseTest {
         persistedUser: User?,
         credential: UserCredential?,
         issuer: TokenIssuer,
+        sessions: AuthSessionRepository,
+        generator: RefreshTokenGenerator,
     ): LoginPersistedUserUseCase {
         val authenticate =
             AuthenticatePersistedUserUseCase(
@@ -140,7 +208,14 @@ class LoginPersistedUserUseCaseTest {
                 FakeCredentials(credential),
                 FakePasswords(),
             )
-        return LoginPersistedUserUseCase(authenticate, issuer)
+        return LoginPersistedUserUseCase(
+            authenticate,
+            issuer,
+            sessions,
+            generator,
+            policy,
+            Clock.fixed(now, ZoneOffset.UTC),
+        )
     }
 
     private class FakeUsers(
@@ -173,14 +248,55 @@ class LoginPersistedUserUseCaseTest {
         ): Boolean = rawPassword == "correct-password" && encodedHash == "stored-bcrypt-hash"
     }
 
+    private class RecordingSessions : AuthSessionRepository {
+        val created = mutableListOf<AuthSession>()
+        var failure: RuntimeException? = null
+
+        override fun create(session: AuthSession): AuthSession {
+            failure?.let { throw it }
+            created += session
+            return session
+        }
+
+        override fun findById(id: UUID): AuthSession? = throw AssertionError("Unexpected findById")
+
+        override fun findByTokenHash(tokenHash: String): AuthSession? = throw AssertionError("Unexpected findByHash")
+
+        override fun rotateCurrentTokenHash(
+            sessionId: UUID,
+            expectedCurrentHash: String,
+            newTokenHash: String,
+            now: Instant,
+            idleExpiresAt: Instant,
+        ): AuthSession? = throw AssertionError("Unexpected rotation")
+
+        override fun revokeIfActive(
+            sessionId: UUID,
+            now: Instant,
+        ): Boolean = throw AssertionError("Unexpected revocation")
+    }
+
+    private class FixedGenerator : RefreshTokenGenerator {
+        val issued = IssuedRefreshToken("fixed-refresh-token", "b".repeat(64))
+
+        override fun generate(): IssuedRefreshToken = issued
+
+        override fun hash(rawToken: String): String = issued.tokenHash
+    }
+
     private class RecordingIssuer : TokenIssuer {
         var calls: Int = 0
         var issuedFor: User? = null
+        var issuedSessionId: UUID? = null
         var error: RuntimeException? = null
 
-        override fun issue(user: User): IssuedAccessToken {
+        override fun issue(
+            user: User,
+            sessionId: UUID,
+        ): IssuedAccessToken {
             calls++
             issuedFor = user
+            issuedSessionId = sessionId
             error?.let { throw it }
             return IssuedAccessToken("signed-test-token", 900L)
         }

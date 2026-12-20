@@ -21,6 +21,7 @@ import java.util.UUID
 class ExternalRsaJwtIssuerFactoryTest {
     private val factory = ExternalRsaJwtIssuerFactory()
     private val policy = JwtTokenPolicy("api-quarkus", "backend")
+    private val sessionId = UUID.randomUUID()
 
     @Test
     fun `matching external private and public keys issue verifiable RS256 JWT`(
@@ -28,7 +29,7 @@ class ExternalRsaJwtIssuerFactoryTest {
     ) {
         val pair = generateKeys()
         val issuer = factory.create(writePrivate(dir, pair), writePublic(dir, pair), policy)
-        val token = issuer.issue(user).accessToken
+        val token = issuer.issue(user, sessionId).accessToken
         val parts = token.split('.')
         val verifier =
             Signature.getInstance("SHA256withRSA").apply {
@@ -38,7 +39,7 @@ class ExternalRsaJwtIssuerFactoryTest {
 
         assertEquals(3, parts.size)
         assertTrue(verifier.verify(Base64.getUrlDecoder().decode(parts[2])))
-        assertEquals(900L, issuer.issue(user).expiresInSeconds)
+        assertEquals(900L, issuer.issue(user, sessionId).expiresInSeconds)
     }
 
     @Test
