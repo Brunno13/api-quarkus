@@ -23,7 +23,7 @@ class LabTest(unittest.TestCase):
     def test_sessions_migration_is_trusted_and_applied_on_both_passes(self):
         import aqk9_worker as worker
         migrations = ["V001__users_email_unique.js", "V002__user_credentials.js", "V003__auth_sessions.js"]
-        for name in migrations:
+        for name in [*migrations, "auth_session_indexes.js"]:
             self.assertIn("db/migrations/" + name, worker.ASSETS)
         with patch.object(self.lab, "create", return_value=CONTAINER):
             self.lab.mongo()

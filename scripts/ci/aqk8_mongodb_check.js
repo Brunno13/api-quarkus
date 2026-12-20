@@ -29,14 +29,11 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
         "Missing unique email index");
     requireCheck(database.user_credentials.getIndexes().some(index => index.name === "_id_" && index.key._id === 1),
         "Missing credential ID index");
-    const sessions = database.getCollection("auth_sessions");
-    const currentHash = sessions.getIndexes().find(index => index.name === "ux_auth_sessions_current_token_hash");
-    requireCheck(currentHash && currentHash.unique && currentHash.key.currentTokenHash === 1
-        && Object.keys(currentHash.key).length === 1, "Missing unique current token hash index");
-    const usedHashes = sessions.getIndexes().find(index => index.name === "ix_auth_sessions_used_token_hashes");
-    requireCheck(usedHashes && usedHashes.key.usedTokenHashes === 1
-        && Object.keys(usedHashes.key).length === 1, "Missing used token hashes index");
-    const absoluteTtl = sessions.getIndexes().find(index => index.name === "ttl_auth_sessions_absolute_expires_at");
-    requireCheck(absoluteTtl && absoluteTtl.key.absoluteExpiresAt === 1
-        && absoluteTtl.expireAfterSeconds === 0, "Missing absolute expiration TTL index");
+    // The OCI laboratory mounts this probe at /check.js and the migrations at /migrations.
+    const directory = __dirname === "/" ? "/migrations" : __dirname + "/../../db/migrations";
+    const contract = require(directory + "/auth_session_indexes.js");
+    const info = database.getCollectionInfos({name: "auth_sessions"})[0];
+    requireCheck(info && (!info.options.collation || info.options.collation.locale === "simple"),
+        "Invalid session collection collation");
+    contract.validate(database.auth_sessions.getIndexes());
 }

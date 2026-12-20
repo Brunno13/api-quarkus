@@ -408,4 +408,11 @@ test_invalid_session \
   "STRING_DATES" \
   '{"_id":"660e8400-e29b-41d4-a716-446655440007","userId":"550e8400-e29b-41d4-a716-446655440009","status":"ACTIVE","currentTokenHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","usedTokenHashes":[],"createdAt":"2026-12-19T21:00:00Z","lastUsedAt":"2026-12-19T21:00:00Z","absoluteExpiresAt":"2027-01-18T21:00:00Z","idleExpiresAt":"2026-12-26T21:00:00Z","revokedAt":null}'
 
+conflict_db="${prefix}_conflicts"
+databases+=("$conflict_db")
+run_migration "$v001" "$conflict_db"
+run_migration "$v002" "$conflict_db"
+insert_fixture_session "$conflict_db"
+MONGODB_DATABASE="$conflict_db" mongosh --norc --nodb --quiet --file "$script_dir/v003_conflicts.js"
+
 echo "V003_AUTOMATED_TEST=PASS"

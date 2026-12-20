@@ -87,106 +87,17 @@ if (invalidSession) {
     );
 }
 
-// Unique lookup index for the current token hash of each session.
-const currentHashIndexName = "ux_auth_sessions_current_token_hash";
-const usedHashesIndexName = "ix_auth_sessions_used_token_hashes";
-const absoluteTtlIndexName = "ttl_auth_sessions_absolute_expires_at";
-
-const indexes = sessions.getIndexes();
-
-const findIndex = (name) =>
-    indexes.find((index) => index.name === name);
-
-const indexMatches = (index, key, extra) =>
-    index &&
-    Object.keys(index.key).length === 1 &&
-    index.key[key] === 1 &&
-    Object.entries(extra).every(
-        ([field, expected]) => index[field] === expected
-    );
-
-const currentIndex = findIndex(currentHashIndexName);
-
-if (
-    currentIndex &&
-    !indexMatches(currentIndex, "currentTokenHash", {
-        unique: true
-    })
-) {
-    throw new Error(
-        `Conflicting index definition: ${currentHashIndexName}`
-    );
+// Preflight every definition before creating even the first missing index.
+const contract = require(__dirname + "/auth_session_indexes.js");
+const info = database.getCollectionInfos({name: collectionName})[0];
+if (info.options.collation && info.options.collation.locale !== "simple") {
+    throw new Error("Conflicting index definition: session collection collation");
 }
-
-if (!currentIndex) {
-    sessions.createIndex(
-        { currentTokenHash: 1 },
-        { name: currentHashIndexName, unique: true }
-    );
+const missing = contract.validate(sessions.getIndexes(), true);
+for (const [field, name, options] of missing) {
+    sessions.createIndex({[field]: 1}, {name, ...options});
 }
-
-// Multikey lookup index over previously rotated hashes (reuse detection).
-const usedIndexesIndex = findIndex(usedHashesIndexName);
-
-if (
-    usedIndexesIndex &&
-    !indexMatches(usedIndexesIndex, "usedTokenHashes", {})
-) {
-    throw new Error(
-        `Conflicting index definition: ${usedHashesIndexName}`
-    );
-}
-
-if (!usedIndexesIndex) {
-    sessions.createIndex(
-        { usedTokenHashes: 1 },
-        { name: usedHashesIndexName }
-    );
-}
-
-// TTL cleanup of sessions past their absolute expiration.
-const absoluteIndex = findIndex(absoluteTtlIndexName);
-
-if (
-    absoluteIndex &&
-    !indexMatches(absoluteIndex, "absoluteExpiresAt", {
-        expireAfterSeconds: 0
-    })
-) {
-    throw new Error(
-        `Conflicting index definition: ${absoluteTtlIndexName}`
-    );
-}
-
-if (!absoluteIndex) {
-    sessions.createIndex(
-        { absoluteExpiresAt: 1 },
-        {
-            name: absoluteTtlIndexName,
-            expireAfterSeconds: 0
-        }
-    );
-}
-
-// Verify every index after creation.
-const verified = sessions.getIndexes();
-
-const verify = (name, key, extra) => {
-    const index = verified.find(
-        (candidate) => candidate.name === name
-    );
-    if (!indexMatches(index, key, extra)) {
-        throw new Error(`Index verification failed: ${name}`);
-    }
-};
-
-verify(currentHashIndexName, "currentTokenHash", {
-    unique: true
-});
-verify(usedHashesIndexName, "usedTokenHashes", {});
-verify(absoluteTtlIndexName, "absoluteExpiresAt", {
-    expireAfterSeconds: 0
-});
+contract.validate(sessions.getIndexes());
 
 migrations.updateOne(
     { _id: migrationId },
