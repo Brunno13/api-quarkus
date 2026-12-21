@@ -657,12 +657,12 @@ Check that the generated builder reference matches the pinned image before compi
 test "$(cat build/native-sources/native-builder.image)" = "$builder" || exit 1
 
 docker run --rm --platform linux/arm64 \
-  --cpus=4 --memory=5g --memory-swap=6g \
+  --cpus=4 --memory=6g --memory-swap=7g \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/build/native-sources:/work" -w /work \
   --entrypoint /bin/bash \
   "$builder" \
-  -lc 'native-image $(cat native-image.args) -J-Xmx3g --parallelism=2'
+  -lc 'native-image $(cat native-image.args) -J-Xmx4g --parallelism=2'
 ```
 
 The invocation above was validated for this project's generated arguments. Scripts that must handle paths containing spaces should parse the generated argument file robustly. Verify the ELF architecture with `readelf -h <runner-binary>` (`Machine: AArch64`).

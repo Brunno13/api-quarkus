@@ -71,8 +71,8 @@ confirm automatic recreation on the next ordinary boot. Do not restart
 services, change the Energy Manager or request an extra reboot for this rule.
 The preflight checks visibility with an offline ARM64 marker copy.
 Keep the agent at one concurrent workflow initially. A nonblocking directory
-lock rejects overlapping OCI builds. Budget four CPUs, 5 GiB of memory and
-6 GiB including swap for Mandrel. Check disk headroom for both workspaces,
+lock rejects overlapping OCI builds. Budget four CPUs, 6 GiB of memory and
+7 GiB including swap for Mandrel. Check disk headroom for both workspaces,
 layouts, image loads and exports. Test the JVM and Native images sequentially.
 
 ## Supervised validation
