@@ -68,8 +68,8 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 
 #### Planned delivery phases
 
-- [ ] **AQK-11 — API + Flutter authentication (2.22):** Integrate the session endpoints with Flutter, validate secure client-side token storage (Keychain/Keystore), and run joint negative and end-to-end tests.
-- [ ] **AQK-12 — Account, profile and avatar (2.23):** Implement authenticated self-profile retrieval and editing, configurable avatar storage, access control, file validation and removal, Flutter integration and end-to-end tests.
+- [x] **AQK-11 — API + Flutter authentication (2.22):** Completed. The Flutter app uses the API for login and session management.
+- [x] **AQK-12 — Account, profile and avatar (2.23):** Completed. Authenticated users can edit their names and upload, view, replace or remove private PNG avatars.
 - [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
 - [ ] **AQK-14 — End-to-end reusable templates (2.25):** Validate the integrated API and Flutter templates, including fork identity, authentication, profile management, OpenAPI contracts, CI/CD and deployment.
 
@@ -163,7 +163,23 @@ src/main/docker/
 
 The `users` feature implements application use cases and ADMIN-protected `GET /users/{id}`, `POST /users`, and `PUT /users/{id}/credentials`. The user API is enabled when `app.persistence.mongodb.enabled=true`; regular development defaults do not expose it without that configuration. The isolated HTTP test profile enables the API with an alternative repository, without MongoDB. `POST /auth/login` is a non-functional mock in `dev`/`test` and a separate persisted-credential/JWT resource in `prod`. Other routes include `/status`. Update/delete user endpoints are not implemented.
 
-**Self-profile (AQK-12).** Authenticated callers manage only their own profile through the `sub` claim of the access token: `GET /profile/me`, `PUT /profile/me` (name, 1-100 characters after trimming), `PUT /profile/me/avatar` (multipart field `file`), `GET /profile/me/avatar` and `DELETE /profile/me/avatar` (idempotent). Avatar content is validated from its real bytes — PNG, JPEG, GIF or WebP, up to 2 MiB and 4096×4096 px — and served only through the authenticated API; there is no public URL. Objects are stored under the configured prefix with an opaque per-version key, the new object is written before the MongoDB reference swaps (compare-and-swap), and the previous object is deleted best-effort after a successful swap. Storage is disabled by default; with `app.storage.s3.enabled=true` the endpoint, region, bucket and credentials (from a secret file mounted through `QUARKUS_CONFIG_LOCATIONS`) are all required at runtime or startup fails closed. The S3 client is a JDK-only SigV4 implementation (Put/Get/DeleteObject) behind an `AvatarStorage` port, so the same code runs in JVM and Native images and tests use in-memory or failing fakes. Name edits keep working while storage is unavailable; avatar operations then return `503`/`500` and preserve the previous photo.
+#### Self-profile and private avatars (AQK-12)
+
+The API identifies the caller from the verified access token’s `sub` claim. The profile routes accept no account ID. The administrative `/users` routes still require `ADMIN`.
+
+| Request | Result |
+| --- | --- |
+| `GET /profile/me` | Returns the caller’s profile. The `avatar` field is null when no photo exists. |
+| `PUT /profile/me` | Accepts JSON such as `{"name":"Alex"}`. The trimmed name must contain 1–100 characters. |
+| `PUT /profile/me/avatar` | Accepts a static PNG in the multipart field `file` and returns the updated profile. |
+| `GET /profile/me/avatar` | Returns private image bytes with `Cache-Control: private, no-store`, or 404 if absent. |
+| `DELETE /profile/me/avatar` | Clears the reference immediately. Repeated removal returns 204. |
+
+Clients must convert other formats to static PNG before upload. Files may be up to **2 MiB** and **4096 × 4096 pixels**. The default HTTP request limit is 3 MiB including multipart framing. The API checks the file size before loading it, then checks the PNG signature, chunk order and CRCs, dimensions, palette references and compressed scanlines. Animated PNG and compressed text chunks are unsupported. Invalid files return 400 and leave the current photo unchanged. Requests exceeding the HTTP limit may receive 413 before reaching the resource.
+
+Storage is off by default. To enable it, set `APP_STORAGE_S3_ENABLED=true`, supply the endpoint origin, region and bucket from [the environment example](.env.example), and keep path-style access enabled for Garage. Use `avatars/` as the private prefix. Append the mounted secret file to `QUARKUS_CONFIG_LOCATIONS` while preserving existing locations. The file supplies `app.storage.s3.access-key-id` and `app.storage.s3.secret-access-key`. The API checks enabled storage configuration at startup. This check does not establish connectivity or verify bucket permissions. Name edits work with storage disabled. Uploads and reads that require disabled storage return 503.
+
+Each upload reserves a fresh key in MongoDB before writing to S3. A conditional update activates the key and queues the old key for deletion in the same user document. Concurrent uploads can return 409. An interrupted upload can hold its reservation for five minutes. With storage enabled, a worker runs every minute to recover expired reservations and retry pending deletions. Only retired keys can be deleted. A failed physical deletion does not restore access to a removed photo. Storage processing errors return 500 without exposing credentials or object keys.
 
 **Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with seven JUnit checks (`ARCH000`–`ARCH006`) run by `test` / `check` and therefore by Woodpecker `quality-tests` and `quality-coverage`. These cover required package presence, inward-only domain/application dependencies, isolation from frameworks and persistence, and feature/shared boundaries. Deliberate exceptions preserve the current `auth` → `users.domain` / selected `users.application` contracts and shared exception mappers, without allowing adapter leakage. A controlled domain-framework dependency was rejected by `ARCH002` during CI regression testing; the negative fixture was reverted.
 
@@ -392,7 +408,7 @@ The login quota uses the IP exposed by Vert.x through `remoteAddress().hostAddre
 2. At the last trusted hop, strip inbound `Forwarded` and `X-Forwarded-*` values. Write a single verified client IP to `X-Forwarded-For`. Never append to a caller-supplied chain. Preserve the public Host and set any required scheme and port metadata from trusted connection information. Forwarded host and prefix overrides and the PROXY protocol are disabled.
 3. Verify through the deployed proxy that two clients have independent quotas and that varying client-supplied headers cannot reset a blocked quota. Review shared quotas for clients behind NAT.
 
-**Browser access.** Use scheme, host and optional port without paths, trailing slashes, wildcards, regular expressions or credentials. The filter accepts same-origin requests and clients without an `Origin` header. Unlisted cross-origin requests and preflights receive **403**. Allowed preflights advertise `GET`, `POST`, `PUT`, `Authorization` and `Content-Type`. Browser clients can send a Bearer token and read `Retry-After` on **429**. Credentialed CORS is disabled. Protected routes still require authentication and the appropriate roles.
+**Browser access.** Use scheme, host and optional port without paths, trailing slashes, wildcards, regular expressions or credentials. The filter accepts same-origin requests and clients without an `Origin` header. Unlisted cross-origin requests and preflights receive **403**. Allowed preflights advertise `GET`, `POST`, `PUT`, `DELETE`, `Authorization` and `Content-Type`. Browser clients can send a Bearer token and read `Retry-After` on **429**. Credentialed CORS is disabled. Protected routes still require authentication and the appropriate roles.
 
 #### Historical login and rate-limit validation
 
