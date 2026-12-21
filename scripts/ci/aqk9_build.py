@@ -82,11 +82,11 @@ def compile_native():
     check((INPUT / "native-builder.image").read_text().strip() == MANDREL)
     check(not list(INPUT.glob("*-runner")))
     start = time.monotonic()
-    with owned_container("--cpus=4", "--memory=5g", "--memory-swap=6g",
+    with owned_container("--cpus=4", "--memory=6g", "--memory-swap=7g",
                          "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
                          "--mount", f"type=bind,src={INPUT.resolve()},dst=/work", "-w", "/work",
                          "--entrypoint", "/bin/bash", MANDREL, "-ec",
-                         "exec native-image $(cat native-image.args) -J-Xmx3g --parallelism=2") as cid:
+                         "exec native-image $(cat native-image.args) -J-Xmx4g --parallelism=2") as cid:
         log = run(*DOCKER, "start", "-a", cid, timeout=2700)
         check(run(*DOCKER, "inspect", "-f", "{{.State.ExitCode}}", cid) == b"0")
         peak = re.search(rb"Peak RSS:\s*([0-9.]+)\s*(MiB|GiB|MB|GB)\b", log)
