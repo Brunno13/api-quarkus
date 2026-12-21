@@ -86,6 +86,6 @@ internal class PngAvatarInspector(
         const val CHUNK_OVERHEAD = 8
         const val TYPE_LENGTH = 4
         val TYPE = Regex("[A-Za-z]{2}[A-Z][A-Za-z]")
-        val UNSUPPORTED = setOf("acTL", "fcTL", "fdAT", "zTXt", "iTXt")
+        val UNSUPPORTED = setOf("acTL", "fcTL", "fdAT", "zTXt", "iTXt", "iCCP")
     }
 }

@@ -3,7 +3,7 @@ package br.com.brunno.features.users.infrastructure
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import br.com.brunno.features.users.domain.UserRole
 import br.com.brunno.support.MongoIntegrationTestProfile
 import com.mongodb.MongoException
@@ -26,7 +26,7 @@ import java.util.UUID
 @Tag("mongodb-integration")
 class MongoUserRepositoryIntegrationTest {
     @Inject
-    lateinit var repository: UserRepository
+    lateinit var repository: UserProfileRepository
 
     @Inject
     lateinit var mongoUsers: MongoUserRepository
@@ -196,9 +196,9 @@ class MongoUserRepositoryIntegrationTest {
         try {
             repository.create(user)
 
-            assertEquals(true, repository.updateName(id, "After Rename"))
+            assertEquals("After Rename", repository.updateName(id, "After Rename")?.name)
             assertEquals("After Rename", repository.findById(id)?.name)
-            assertEquals(false, repository.updateName(UUID.randomUUID(), "Missing"))
+            assertNull(repository.updateName(UUID.randomUUID(), "Missing"))
         } finally {
             collection.deleteOne(Filters.eq("_id", id.toString()))
         }
@@ -232,20 +232,24 @@ class MongoUserRepositoryIntegrationTest {
             assertEquals(true, repository.reserveAvatar(id, "avatars/aborted"))
             assertEquals(false, repository.reserveAvatar(id, first.key))
             assertEquals(true, repository.retireAvatar(id, "avatars/aborted"))
-            assertEquals(false, repository.updateAvatar(id, null, first.copy(key = "avatars/aborted")))
+            assertNull(repository.updateAvatar(id, null, first.copy(key = "avatars/aborted")))
             repository.acknowledgeDeletion(id, "avatars/aborted")
             assertEquals(true, repository.reserveAvatar(id, first.key))
-            assertEquals(true, repository.updateAvatar(id, null, first))
+            assertNotNull(repository.updateAvatar(id, null, first))
             assertEquals(first, repository.findById(id)?.avatar)
 
             assertEquals(false, repository.retireAvatar(id, first.key))
             assertEquals(true, repository.reserveAvatar(id, second.key))
             // Stale expected key is rejected and leaves the stored avatar intact.
-            assertEquals(false, repository.updateAvatar(id, null, second))
+            assertNull(repository.updateAvatar(id, null, second))
             assertEquals(first, repository.findById(id)?.avatar)
 
             // Current key swaps to the new avatar.
-            assertEquals(true, repository.updateAvatar(id, "avatars/first", second))
+            val renamed = repository.updateName(id, "Concurrent")
+            assertEquals(first, renamed?.avatar)
+            val swapped = repository.updateAvatar(id, "avatars/first", second)
+            assertEquals("Concurrent", swapped?.name)
+            assertEquals(second, swapped?.avatar)
             assertEquals(second, repository.findById(id)?.avatar)
 
             assertEquals(true, repository.retireAvatar(id, first.key))
@@ -253,7 +257,7 @@ class MongoUserRepositoryIntegrationTest {
             assertEquals(false, repository.retireAvatar(id, first.key))
             assertEquals(false, repository.retireAvatar(id, second.key))
             // Clearing requires the current key and removes the reference.
-            assertEquals(true, repository.updateAvatar(id, "avatars/second", null))
+            assertNotNull(repository.updateAvatar(id, "avatars/second", null))
             assertEquals(true, repository.retireAvatar(id, second.key))
             assertEquals(null, repository.findById(id)?.avatar)
         } finally {
@@ -279,8 +283,7 @@ class MongoUserRepositoryIntegrationTest {
         try {
             repository.create(User(id = id, name = "Profile", email = "$id@example.test"))
             assertEquals(true, repository.reserveAvatar(id, active))
-            assertEquals(
-                true,
+            assertNotNull(
                 repository.updateAvatar(
                     id,
                     null,
@@ -302,6 +305,35 @@ class MongoUserRepositoryIntegrationTest {
             assertEquals(active, repository.findById(id)?.avatar?.key)
         } finally {
             collection.deleteOne(Filters.eq("_id", id.toString()))
+        }
+    }
+
+    @Test
+    fun `malformed queue entry does not prevent another user cleanup`() {
+        val users = mongoClient.getDatabase(databaseName).getCollection("users")
+        val id = UUID.randomUUID()
+        val malformed = "invalid-$id"
+        val key = "avatars/$id"
+        val storage =
+            br.com.brunno.support
+                .InMemoryAvatarStorage()
+        try {
+            users.insertOne(
+                org.bson
+                    .Document("_id", malformed)
+                    .append("email", "$malformed@example.test")
+                    .append("avatarDeletes", listOf("avatars/invalid")),
+            )
+            repository.create(User(id = id, name = "Valid", email = "$id@example.test"))
+            storage.put(key, byteArrayOf(1), "image/png")
+            assertEquals(true, repository.reserveAvatar(id, key))
+            assertEquals(true, repository.retireAvatar(id, key))
+            AvatarCleanupWorker(mongoUsers, storage, false).retry()
+            assertEquals(false, repository.retireAvatar(id, key))
+            assertThrows(br.com.brunno.features.users.domain.AvatarNotFoundException::class.java) { storage.get(key) }
+        } finally {
+            users.deleteOne(Filters.eq("_id", malformed))
+            users.deleteOne(Filters.eq("_id", id.toString()))
         }
     }
 

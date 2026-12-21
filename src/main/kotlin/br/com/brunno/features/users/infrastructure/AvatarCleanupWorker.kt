@@ -41,9 +41,13 @@ class AvatarCleanupWorker(
         executor.shutdownNow()
     }
 
+    private val log = Logger.getLogger(AvatarCleanupWorker::class.java)
+
     fun retry(now: Date = Date()) {
+        var documents = 0
+        var invalid = 0
+        val cleanup = AvatarCleanup(users, storage)
         try {
-            val cleanup = AvatarCleanup(users, storage)
             val due = Filters.or(Filters.exists("$PENDING.0"), Filters.lte(DEADLINE, now))
             users
                 .mongoCollection()
@@ -52,12 +56,38 @@ class AvatarCleanupWorker(
                 .projection(Projections.include(UPLOAD, DEADLINE, PENDING))
                 .iterator()
                 .use { cursor ->
-                    for (user in cursor) process(user, cleanup, now)
+                    for (user in cursor) {
+                        documents++
+                        if (!processSafely(user, cleanup, now)) invalid++
+                    }
                 }
         } catch (_: RuntimeException) {
-            Logger.getLogger(AvatarCleanupWorker::class.java).warn("Avatar cleanup scan deferred for retry")
+            log.warn("Avatar cleanup scan deferred for retry")
+        } finally {
+            if (documents > 0) {
+                log.infof(
+                    "Avatar cleanup documents=%d completed=%d deferred=%d invalid=%d",
+                    documents,
+                    cleanup.completed,
+                    cleanup.deferred,
+                    invalid,
+                )
+            }
         }
     }
+
+    private fun processSafely(
+        user: Document,
+        cleanup: AvatarCleanup,
+        now: Date,
+    ): Boolean =
+        try {
+            process(user, cleanup, now)
+            true
+        } catch (_: RuntimeException) {
+            log.warn("Avatar cleanup skipped an inconsistent document")
+            false
+        }
 
     private fun process(
         user: Document,

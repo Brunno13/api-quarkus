@@ -6,7 +6,7 @@ import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import br.com.brunno.support.png
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -27,7 +27,7 @@ class ProfileUseCasesTest {
         UserAvatar(
             key = key,
             contentType = contentType,
-            sizeBytes = 24L,
+            sizeBytes = png().size.toLong(),
             width = 1,
             height = 1,
             updatedAt = Instant.parse("2027-01-01T00:00:00Z"),
@@ -140,6 +140,37 @@ class ProfileUseCasesTest {
     }
 
     @Test
+    fun `download rejects damaged bytes and inconsistent metadata`() {
+        val photo = avatar("avatars/one").copy(sizeBytes = png().size.toLong())
+        val user = User(id = userId, name = "Self", email = "self@example.test", avatar = photo)
+        val storage = FakeAvatarStorage()
+        val get = GetMyAvatarUseCase(FakeUserRepository(user), storage)
+        storage.put(photo.key, ByteArray(png().size), "image/png")
+        assertThrows(AvatarStorageException::class.java) { get.execute(userId) }
+        storage.put(photo.key, png(), "text/html")
+        assertThrows(AvatarStorageException::class.java) { get.execute(userId) }
+        storage.put(photo.key, png(), "image/png")
+        for (bad in listOf(photo.copy(sizeBytes = 1), photo.copy(height = 5), photo.copy(contentType = "text/html"))) {
+            assertThrows(AvatarStorageException::class.java) {
+                GetMyAvatarUseCase(FakeUserRepository(user.copy(avatar = bad)), storage).execute(userId)
+            }
+        }
+    }
+
+    @Test
+    fun `writes return the concurrent sibling field from the committed profile`() {
+        val user = User(id = userId, name = "Old", email = "self@example.test")
+        val photo = avatar("avatars/other")
+        val repository = FakeUserRepository(user)
+        repository.beforeWrite = { it.copy(avatar = photo) }
+        val renamed = UpdateMyProfileNameUseCase(repository).execute(userId, "New")
+        assertEquals(photo, renamed.avatar)
+        repository.beforeWrite = { it.copy(name = "Latest") }
+        val uploaded = ReplaceMyAvatarUseCase(repository, FakeAvatarStorage(), "avatars/").execute(userId, png())
+        assertEquals("Latest", uploaded.name)
+    }
+
+    @Test
     fun `get avatar without avatar returns not found`() {
         val repository = FakeUserRepository(User(id = userId, name = "Self", email = "self@example.test"))
 
@@ -197,8 +228,9 @@ class ProfileUseCasesTest {
 
     private class FakeUserRepository(
         initial: User?,
-    ) : UserRepository {
+    ) : UserProfileRepository {
         private var stored: User? = initial
+        var beforeWrite: (User) -> User = { it }
         var swapResult = true
 
         override fun findById(id: UUID): User? = stored?.takeIf { it.id == id }
@@ -213,11 +245,11 @@ class ProfileUseCasesTest {
         override fun updateName(
             id: UUID,
             name: String,
-        ): Boolean {
-            val current = stored
-            if (current == null || current.id != id) return false
+        ): User? {
+            val current = stored?.let(beforeWrite)
+            if (current == null || current.id != id) return null
             stored = current.copy(name = name)
-            return true
+            return stored
         }
 
         override fun reserveAvatar(
@@ -239,12 +271,12 @@ class ProfileUseCasesTest {
             id: UUID,
             expectedKey: String?,
             avatar: UserAvatar?,
-        ): Boolean {
-            val current = stored
+        ): User? {
+            val current = stored?.let(beforeWrite)
             val matches = current != null && current.id == id && current.avatar?.key == expectedKey && swapResult
-            if (!matches) return false
+            if (!matches) return null
             stored = current.copy(avatar = avatar)
-            return true
+            return stored
         }
     }
 

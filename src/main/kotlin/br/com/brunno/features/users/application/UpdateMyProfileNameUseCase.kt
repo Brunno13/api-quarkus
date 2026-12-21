@@ -1,7 +1,7 @@
 package br.com.brunno.features.users.application
 
 import br.com.brunno.features.users.domain.User
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import io.quarkus.arc.properties.IfBuildProperty
 import jakarta.enterprise.context.ApplicationScoped
 import java.util.UUID
@@ -12,7 +12,7 @@ import java.util.UUID
     stringValue = "true",
 )
 class UpdateMyProfileNameUseCase(
-    private val repository: UserRepository,
+    private val repository: UserProfileRepository,
 ) {
     fun execute(
         userId: UUID,
@@ -23,10 +23,6 @@ class UpdateMyProfileNameUseCase(
             throw InvalidProfileNameException()
         }
 
-        val current = ProfileUserLookup.requireUser(repository, userId)
-        if (!repository.updateName(userId, name)) {
-            ProfileUserLookup.resolveFailedSwap(repository, userId)
-        }
-        return current.copy(name = name)
+        return repository.updateName(userId, name) ?: throw ProfileUserNotFoundException()
     }
 }

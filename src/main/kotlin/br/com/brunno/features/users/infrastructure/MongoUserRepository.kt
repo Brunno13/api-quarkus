@@ -4,13 +4,16 @@ import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmail
 import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import com.mongodb.MongoException
 import com.mongodb.client.model.Filters
+import com.mongodb.client.model.FindOneAndUpdateOptions
+import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.Updates
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.mongodb.panache.kotlin.PanacheMongoRepositoryBase
 import jakarta.enterprise.context.ApplicationScoped
+import org.bson.conversions.Bson
 import java.util.UUID
 
 @ApplicationScoped
@@ -19,7 +22,7 @@ import java.util.UUID
     stringValue = "true",
 )
 class MongoUserRepository :
-    UserRepository,
+    UserProfileRepository,
     PanacheMongoRepositoryBase<MongoUserDocument, String> {
     override fun findById(id: UUID): User? =
         findById(id.toString())
@@ -52,15 +55,21 @@ class MongoUserRepository :
         return MongoUserMapper.toDomain(document)
     }
 
+    private fun updateProfile(
+        filter: Bson,
+        change: Bson,
+    ): User? =
+        mongoCollection()
+            .findOneAndUpdate(
+                filter,
+                change,
+                FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
+            )?.let(MongoUserMapper::toDomain)
+
     override fun updateName(
         id: UUID,
         name: String,
-    ): Boolean =
-        mongoCollection()
-            .updateOne(
-                Filters.eq(ID_FIELD, id.toString()),
-                Updates.set(NAME_FIELD, name),
-            ).matchedCount == 1L
+    ): User? = updateProfile(Filters.eq(ID_FIELD, id.toString()), Updates.set(NAME_FIELD, name))
 
     override fun reserveAvatar(
         id: UUID,
@@ -110,7 +119,7 @@ class MongoUserRepository :
         id: UUID,
         expectedKey: String?,
         avatar: UserAvatar?,
-    ): Boolean {
+    ): User? {
         // `{avatar: null}` also matches documents where the field is absent.
         val expectedCondition =
             if (expectedKey == null) {
@@ -119,7 +128,7 @@ class MongoUserRepository :
                 Filters.eq("$AVATAR_FIELD.$AVATAR_KEY_FIELD", expectedKey)
             }
         val filters = mutableListOf(Filters.eq(ID_FIELD, id.toString()), expectedCondition)
-        val changes = mutableListOf<org.bson.conversions.Bson>()
+        val changes = mutableListOf<Bson>()
         if (avatar == null) {
             changes.add(Updates.unset(AVATAR_FIELD))
         } else {
@@ -128,7 +137,7 @@ class MongoUserRepository :
             changes.add(Updates.set(AVATAR_FIELD, MongoUserMapper.toAvatarDocument(avatar)))
         }
         if (expectedKey != null) changes.add(Updates.addToSet(PENDING, expectedKey))
-        return mongoCollection().updateOne(Filters.and(filters), Updates.combine(changes)).matchedCount == 1L
+        return updateProfile(Filters.and(filters), Updates.combine(changes))
     }
 
     companion object {

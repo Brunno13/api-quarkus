@@ -69,7 +69,7 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 #### Planned delivery phases
 
 - [x] **AQK-11 — API + Flutter authentication (2.22):** Completed. The Flutter app uses the API for login and session management.
-- [x] **AQK-12 — Account, profile and avatar (2.23):** Completed. Authenticated users can edit their names and upload, view, replace or remove private PNG avatars.
+- [x] **AQK-12 — Account, profile and avatar (2.23):** Backend implementation completed. Authenticated users can edit their names and manage private PNG avatars. Flutter integration is tracked separately.
 - [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
 - [ ] **AQK-14 — End-to-end reusable templates (2.25):** Validate the integrated API and Flutter templates, including fork identity, authentication, profile management, OpenAPI contracts, CI/CD and deployment.
 
@@ -165,7 +165,7 @@ The `users` feature implements application use cases and ADMIN-protected `GET /u
 
 #### Self-profile and private avatars (AQK-12)
 
-The API identifies the caller from the verified access token’s `sub` claim. The profile routes accept no account ID. The administrative `/users` routes still require `ADMIN`.
+The API identifies the caller from the verified access token’s `sub` claim. The profile routes accept no account ID. Profile responses use `Cache-Control: private, no-store` and `Pragma: no-cache`. Name and avatar updates return the profile as stored by the atomic write. The administrative `/users` routes still require `ADMIN`.
 
 | Request | Result |
 | --- | --- |
@@ -175,11 +175,13 @@ The API identifies the caller from the verified access token’s `sub` claim. Th
 | `GET /profile/me/avatar` | Returns private image bytes with `Cache-Control: private, no-store`, or 404 if absent. |
 | `DELETE /profile/me/avatar` | Clears the reference immediately. Repeated removal returns 204. |
 
-Clients must convert other formats to static PNG before upload. Files may be up to **2 MiB** and **4096 × 4096 pixels**. The default HTTP request limit is 3 MiB including multipart framing. The API checks the file size before loading it, then checks the PNG signature, chunk order and CRCs, dimensions, palette references and compressed scanlines. Animated PNG and compressed text chunks are unsupported. Invalid files return 400 and leave the current photo unchanged. Requests exceeding the HTTP limit may receive 413 before reaching the resource.
+Clients must convert other formats to static PNG before upload. Files may be up to **2 MiB** and **4096 × 4096 pixels**. The default HTTP request limit is 3 MiB including multipart framing. The API checks the file size before loading it, then checks the PNG signature, chunk order and CRCs, dimensions, palette references and compressed scanlines. Animated PNG and the `iCCP`, `iTXt` and `zTXt` chunks are unsupported. Export static PNGs without embedded color profiles or compressed text. Invalid files return 400 and leave the current photo unchanged. Requests exceeding the HTTP limit may receive 413 before reaching the resource.
 
 Storage is off by default. To enable it, set `APP_STORAGE_S3_ENABLED=true`, supply the endpoint origin, region and bucket from [the environment example](.env.example), and keep path-style access enabled for Garage. Use `avatars/` as the private prefix. Append the mounted secret file to `QUARKUS_CONFIG_LOCATIONS` while preserving existing locations. The file supplies `app.storage.s3.access-key-id` and `app.storage.s3.secret-access-key`. The API checks enabled storage configuration at startup. This check does not establish connectivity or verify bucket permissions. Name edits work with storage disabled. Uploads and reads that require disabled storage return 503.
 
-Each upload reserves a fresh key in MongoDB before writing to S3. A conditional update activates the key and queues the old key for deletion in the same user document. Concurrent uploads can return 409. An interrupted upload can hold its reservation for five minutes. With storage enabled, a worker runs every minute to recover expired reservations and retry pending deletions. Only retired keys can be deleted. A failed physical deletion does not restore access to a removed photo. Storage processing errors return 500 without exposing credentials or object keys.
+Each upload reserves a fresh key in MongoDB before writing to S3. A conditional update activates the key and queues the old key for deletion in the same user document. Concurrent uploads can return 409. An interrupted upload can hold its reservation for five minutes. With storage enabled, a worker runs every minute to recover expired reservations and retry pending deletions. Only retired keys can be deleted. Cleanup requires HTTP 204 or an explicit S3 `NoSuchKey` error on HTTP 404. An unknown 404 or a missing bucket keeps the deletion pending. The worker skips malformed documents and reports counts for processed documents, completed and deferred deletions, and invalid records. A failed physical deletion does not restore access to a removed photo. Storage processing errors return 500 without exposing credentials or object keys.
+
+Downloads require HTTP 200 and `image/png`. The client limits image responses to 2 MiB and control or error responses to 16 KiB during receipt. The API revalidates the PNG and checks its length, media type and dimensions against MongoDB before serving it.
 
 **Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with seven JUnit checks (`ARCH000`–`ARCH006`) run by `test` / `check` and therefore by Woodpecker `quality-tests` and `quality-coverage`. These cover required package presence, inward-only domain/application dependencies, isolation from frameworks and persistence, and feature/shared boundaries. Deliberate exceptions preserve the current `auth` → `users.domain` / selected `users.application` contracts and shared exception mappers, without allowing adapter leakage. A controlled domain-framework dependency was rejected by `ARCH002` during CI regression testing; the negative fixture was reverted.
 

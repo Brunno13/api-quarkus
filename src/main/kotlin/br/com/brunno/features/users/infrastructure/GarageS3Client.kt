@@ -1,5 +1,6 @@
 package br.com.brunno.features.users.infrastructure
 
+import br.com.brunno.features.users.application.ProfileLimits
 import br.com.brunno.features.users.domain.AvatarNotFoundException
 import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
@@ -12,18 +13,24 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
+private const val HTTP_OK = 200
+
 data class S3HttpRequest(
     val method: String,
     val url: URI,
     val headers: Map<String, String>,
     val body: ByteArray?,
-)
+) {
+    override fun toString() = "S3HttpRequest([REDACTED])"
+}
 
 data class S3HttpResponse(
     val status: Int,
     val headers: Map<String, String>,
     val body: ByteArray,
-)
+) {
+    override fun toString() = "S3HttpResponse([REDACTED])"
+}
 
 /** Transport boundary so request construction and signing can be tested without a server. */
 fun interface S3Transport {
@@ -52,7 +59,10 @@ class HttpClientS3Transport(
         }
         val response =
             try {
-                httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray())
+                httpClient.send(builder.build()) { info ->
+                    val download = request.method == "GET" && info.statusCode() == HTTP_OK
+                    LimitedBodySubscriber(if (download) ProfileLimits.MAX_AVATAR_BYTES else MAX_CONTROL_BYTES)
+                }
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw AvatarStorageException(error)
@@ -72,6 +82,7 @@ class HttpClientS3Transport(
     }
 
     private companion object {
+        const val MAX_CONTROL_BYTES = 16L * 1024
         const val CONNECT_TIMEOUT_SECONDS = 10L
         const val REQUEST_TIMEOUT_SECONDS = 30L
         val EMPTY_BODY = ByteArray(0)
@@ -100,24 +111,26 @@ class GarageS3Client(
     ) {
         requireKey(key)
         val response = execute("PUT", objectUrl(key), mapOf("Content-Type" to contentType), content)
-        if (response.status !in SUCCESS_STATUSES) throw AvatarStorageException()
+        if (response.status != HTTP_OK) throw AvatarStorageException()
     }
 
     fun getObject(key: String): StoredAvatar {
         requireKey(key)
         val response = execute("GET", objectUrl(key), emptyMap(), EMPTY_BODY)
-        if (response.status == STATUS_NOT_FOUND) throw AvatarNotFoundException()
-        if (response.status !in SUCCESS_STATUSES) throw AvatarStorageException()
-        return StoredAvatar(
-            content = response.body,
-            contentType = response.headers["content-type"]?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
-        )
+        if (response.isMissingKey()) throw AvatarNotFoundException()
+        val type = response.headers["content-type"]?.substringBefore(';')?.trim()
+        if (response.status != HTTP_OK || response.body.size.toLong() !in 1L..ProfileLimits.MAX_AVATAR_BYTES ||
+            !type.equals("image/png", ignoreCase = true)
+        ) {
+            throw AvatarStorageException()
+        }
+        return StoredAvatar(response.body, "image/png")
     }
 
     fun deleteObject(key: String) {
         requireKey(key)
         val response = execute("DELETE", objectUrl(key), emptyMap(), EMPTY_BODY)
-        if (response.status == STATUS_NOT_FOUND || response.status in SUCCESS_STATUSES) return
+        if (response.status == NO_CONTENT || response.isMissingKey()) return
         throw AvatarStorageException()
     }
 
@@ -185,8 +198,7 @@ class GarageS3Client(
     }
 
     private companion object {
-        val SUCCESS_STATUSES = setOf(200, 204)
-        const val STATUS_NOT_FOUND = 404
+        const val NO_CONTENT = 204
         val EMPTY_BODY = ByteArray(0)
     }
 }

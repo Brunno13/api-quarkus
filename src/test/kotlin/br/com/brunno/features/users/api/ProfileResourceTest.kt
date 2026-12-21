@@ -23,6 +23,32 @@ class ProfileResourceTest {
     @Inject
     lateinit var storage: InMemoryAvatarStorage
 
+    @Test
+    fun `OpenAPI describes the binary upload download and request limit`() {
+        val json =
+            given()
+                .accept("application/json")
+                .get("/q/openapi")
+                .then()
+                .statusCode(200)
+                .extract()
+                .asString()
+        val path =
+            com.fasterxml.jackson.databind
+                .ObjectMapper()
+                .readTree(json)
+                .path("paths")
+                .path("/profile/me/avatar")
+        val upload = path.at("/put/requestBody/content/multipart~1form-data/schema")
+        org.junit.jupiter.api.Assertions
+            .assertEquals("binary", upload.at("/properties/file/format").asText())
+        org.junit.jupiter.api.Assertions
+            .assertTrue(path.at("/put/responses").has("413"))
+        val download = path.at("/get/responses/200/content/image~1png/schema")
+        org.junit.jupiter.api.Assertions
+            .assertEquals("binary", download.path("format").asText())
+    }
+
     @BeforeEach
     fun resetState() {
         repository.reset()
@@ -54,6 +80,8 @@ class ProfileResourceTest {
             .then()
             .statusCode(200)
             .body("id", equalTo(TestProfileUserRepository.SELF_ID.toString()))
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
             .body("name", equalTo("Profile Self"))
             .body("avatar", nullValue())
     }
@@ -124,6 +152,7 @@ class ProfileResourceTest {
         upload(original.copyOf(24)).statusCode(400)
         upload(png(4097, 1)).statusCode(400)
         upload(original.copyOf(2 * 1024 * 1024 + 1)).statusCode(400)
+        upload(original.copyOf(3 * 1024 * 1024 + 1)).statusCode(413)
         given()
             .auth()
             .oauth2(tokenFor(TestProfileUserRepository.OTHER_ID))

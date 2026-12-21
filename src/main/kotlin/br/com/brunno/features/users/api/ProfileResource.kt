@@ -25,6 +25,8 @@ import io.quarkus.security.UnauthorizedException
 import io.quarkus.security.identity.SecurityIdentity
 import io.smallrye.common.annotation.Blocking
 import io.smallrye.jwt.auth.principal.JWTCallerPrincipal
+import io.vertx.ext.web.RoutingContext
+import jakarta.inject.Inject
 import jakarta.validation.ConstraintViolationException
 import jakarta.validation.Valid
 import jakarta.ws.rs.Consumes
@@ -38,8 +40,11 @@ import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.eclipse.microprofile.openapi.annotations.Operation
+import org.eclipse.microprofile.openapi.annotations.enums.SchemaType
 import org.eclipse.microprofile.openapi.annotations.media.Content
 import org.eclipse.microprofile.openapi.annotations.media.Schema
+import org.eclipse.microprofile.openapi.annotations.media.SchemaProperty
+import org.eclipse.microprofile.openapi.annotations.parameters.RequestBody
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponses
 import org.eclipse.microprofile.openapi.annotations.tags.Tag
@@ -100,6 +105,9 @@ class ProfileResource(
     private val removeAvatarUseCase: RemoveMyAvatarUseCase,
     private val identity: SecurityIdentity,
 ) {
+    @Inject
+    lateinit var routingContext: RoutingContext
+
     @GET
     @Operation(
         summary = "Get my profile",
@@ -155,6 +163,21 @@ class ProfileResource(
         description = "Invalid avatar image",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
+    @APIResponse(responseCode = "413", description = "HTTP request exceeds the configured limit (3 MiB by default)")
+    @RequestBody(
+        required = true,
+        content = [
+            Content(
+                mediaType = MediaType.MULTIPART_FORM_DATA,
+                schema =
+                    Schema(
+                        type = SchemaType.OBJECT,
+                        requiredProperties = ["file"],
+                        properties = [SchemaProperty(name = "file", type = SchemaType.STRING, format = "binary")],
+                    ),
+            ),
+        ],
+    )
     @Blocking
     fun uploadAvatar(
         @FormParam("file") file: FileUpload?,
@@ -169,21 +192,23 @@ class ProfileResource(
 
     @GET
     @Path("/avatar")
-    @Produces("*/*")
+    @Produces("image/png")
     @Operation(
         summary = "Get my avatar",
         description =
             "Returns the authenticated user's avatar bytes with the detected content type. " +
                 "There is no public URL: this endpoint requires a valid access token.",
     )
-    @APIResponse(responseCode = "200", description = "Avatar bytes")
+    @APIResponse(
+        responseCode = "200",
+        description = "Private PNG avatar",
+        content = [Content(mediaType = "image/png", schema = Schema(type = SchemaType.STRING, format = "binary"))],
+    )
     fun downloadAvatar(): Response {
         val stored = getAvatarUseCase.execute(userId())
         return Response
             .ok(stored.content)
             .type(stored.contentType)
-            .header("Cache-Control", "private, no-store")
-            .header("Pragma", "no-cache")
             .header("X-Content-Type-Options", "nosniff")
             .build()
     }
@@ -211,8 +236,11 @@ class ProfileResource(
     // Scoped to this resource. Storage, parser and persistence exceptions are
     // never forwarded: every branch produces a fixed, generic response.
     @ServerExceptionMapper
-    fun profileError(failure: Exception): Response =
-        when (failure) {
+    fun profileError(failure: Exception): Response {
+        // Vert.x can already have ended a chunked upload with 413 before the parser fails.
+        val response = routingContext.response()
+        if (response.ended()) return Response.status(response.statusCode).build()
+        return when (failure) {
             is InvalidProfileAccessTokenException -> {
                 errorResponse(Response.Status.UNAUTHORIZED, "Invalid access token")
             }
@@ -258,6 +286,7 @@ class ProfileResource(
                 failedProcessing()
             }
         }
+    }
 
     private fun httpError(failure: Exception): Response =
         when (failure) {
@@ -270,10 +299,18 @@ class ProfileResource(
             }
 
             is WebApplicationException -> {
-                if (failure.response.status == Response.Status.BAD_REQUEST.statusCode) {
-                    invalidRequest()
-                } else {
-                    failedProcessing()
+                when (failure.response.status) {
+                    Response.Status.BAD_REQUEST.statusCode -> {
+                        invalidRequest()
+                    }
+
+                    Response.Status.REQUEST_ENTITY_TOO_LARGE.statusCode -> {
+                        Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
+                    }
+
+                    else -> {
+                        failedProcessing()
+                    }
                 }
             }
 

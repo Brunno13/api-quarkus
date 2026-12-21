@@ -57,15 +57,17 @@ class GarageS3ClientTest {
     }
 
     @Test
-    fun `get maps 404 to AvatarNotFoundException`() {
+    fun `only explicit NoSuchKey means absence`() {
+        val error = "<Error><Code>NoSuchKey</Code></Error>".toByteArray()
         val client =
             GarageS3Client(
                 settings,
-                RecordingTransport { S3HttpResponse(404, emptyMap(), ByteArray(0)) },
+                RecordingTransport { S3HttpResponse(404, emptyMap(), error) },
                 fixedNow,
             )
 
         assertThrows(AvatarNotFoundException::class.java) { client.getObject("avatars/missing") }
+        client.deleteObject("avatars/missing")
     }
 
     @Test
@@ -83,15 +85,50 @@ class GarageS3ClientTest {
     }
 
     @Test
-    fun `delete treats 404 as success`() {
-        val client =
-            GarageS3Client(
-                settings,
-                RecordingTransport { S3HttpResponse(404, emptyMap(), ByteArray(0)) },
-                fixedNow,
+    fun `ambiguous failures never acknowledge a deletion or hide a broken bucket`() {
+        val bodies =
+            listOf(
+                "",
+                "<Error><Code>NoSuchBucket</Code></Error>",
+                "<html>Not found</html>",
+                "<!DOCTYPE Error><Error><Code>NoSuchKey</Code></Error>",
+                "<Error><Nested><Code>NoSuchKey</Code></Nested></Error>",
+                "<Error><Code>NoSuchKey</Code>",
+                "<Error><Code>NoSuchKey</Code><Code>Other</Code></Error>",
             )
+        for (body in bodies) {
+            val transport = RecordingTransport { S3HttpResponse(404, emptyMap(), body.toByteArray()) }
+            val client = GarageS3Client(settings, transport)
+            assertThrows(AvatarStorageException::class.java) { client.deleteObject("avatars/photo") }
+            assertThrows(AvatarStorageException::class.java) { client.getObject("avatars/photo") }
+        }
+    }
 
-        client.deleteObject("avatars/missing")
+    @Test
+    fun `empty and unexpected success responses are rejected`() {
+        val client = GarageS3Client(settings, RecordingTransport { S3HttpResponse(204, emptyMap(), byteArrayOf()) })
+        client.deleteObject("avatars/photo")
+        assertThrows(AvatarStorageException::class.java) { client.getObject("avatars/photo") }
+        val empty = GarageS3Client(settings, RecordingTransport { S3HttpResponse(200, emptyMap(), byteArrayOf()) })
+        assertThrows(AvatarStorageException::class.java) { empty.getObject("avatars/photo") }
+        assertThrows(AvatarStorageException::class.java) { empty.deleteObject("avatars/photo") }
+    }
+
+    @Test
+    fun `diagnostics never include signed headers object paths credentials or bytes`() {
+        val marker = "private-fixture"
+        val headers = mapOf("Authorization" to marker)
+        val values =
+            listOf(
+                settings.copy(accessKeyId = marker, secretAccessKey = marker),
+                SigV4Signer.Credentials(marker, marker),
+                S3HttpRequest("GET", java.net.URI("https://example.test/$marker"), headers, byteArrayOf(42, 43)),
+                S3HttpResponse(200, headers, byteArrayOf(42, 43)),
+            )
+        for (value in values) {
+            val text = value.toString()
+            assertEquals(false, marker in text || "42, 43" in text)
+        }
     }
 
     @Test
@@ -131,17 +168,68 @@ class GarageS3ClientTest {
                     requests.add(it.requestMethod)
                 }
                 val response = if (it.requestMethod == "GET") bytes else it.requestBody.readBytes()
-                it.sendResponseHeaders(200, response.size.toLong())
-                it.responseBody.write(response)
+                if (it.requestMethod == "DELETE") {
+                    it.sendResponseHeaders(204, -1)
+                } else {
+                    it.responseHeaders.add("Content-Type", "image/png")
+                    it.sendResponseHeaders(200, response.size.toLong())
+                    it.responseBody.write(response)
+                }
             }
         }
         server.start()
         try {
-            val client = GarageS3Client(settings.copy(endpoint = "http://$host"), HttpClientS3Transport(), fixedNow)
-            client.putObject("avatars/photo", bytes, "image/png")
-            assertArrayEquals(bytes, client.getObject("avatars/photo").content)
-            client.deleteObject("avatars/photo")
+            val config =
+                io.smallrye.config
+                    .SmallRyeConfigBuilder()
+                    .withDefaultValues(
+                        mapOf(
+                            "app.storage.s3.enabled" to "true",
+                            "app.storage.s3.endpoint" to "http://$host",
+                            "app.storage.s3.bucket" to "test-bucket",
+                            "app.storage.s3.region" to "test-region",
+                            "app.storage.s3.access-key-id" to "fixture-id",
+                            "app.storage.s3.secret-access-key" to "fixture-secret",
+                        ),
+                    ).build()
+            val storage = S3AvatarStorage(config)
+            storage.init()
+            storage.requireEnabled()
+            assertThrows(IllegalArgumentException::class.java) { storage.delete("outside/photo") }
+            storage.put("avatars/photo", bytes, "image/png")
+            assertArrayEquals(bytes, storage.get("avatars/photo").content)
+            storage.delete("avatars/photo")
             assertEquals(listOf("PUT", "GET", "DELETE"), requests.toList())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `real transport bounds chunked downloads and error bodies`() {
+        val server =
+            com.sun.net.httpserver.HttpServer
+                .create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val limit = 2 * 1024 * 1024
+        for ((path, size) in mapOf("exact" to limit, "over" to limit + 1, "error" to 16385)) {
+            server.createContext("/$path") { exchange ->
+                exchange.use {
+                    it.sendResponseHeaders(if (path == "error") 404 else 200, 0)
+                    it.responseBody.write(ByteArray(size))
+                }
+            }
+        }
+        server.start()
+        try {
+            val transport = HttpClientS3Transport()
+
+            fun get(path: String): S3HttpResponse {
+                val url = java.net.URI("http://127.0.0.1:${server.address.port}/$path")
+                return transport.send(S3HttpRequest("GET", url, emptyMap(), null))
+            }
+            assertEquals(limit, get("exact").body.size)
+            assertThrows(AvatarStorageException::class.java) { get("over") }
+            assertThrows(AvatarStorageException::class.java) { get("error") }
         } finally {
             server.stop(0)
         }

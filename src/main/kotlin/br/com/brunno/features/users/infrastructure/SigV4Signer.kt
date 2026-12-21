@@ -18,7 +18,9 @@ object SigV4Signer {
     data class Credentials(
         val accessKeyId: String,
         val secretAccessKey: String,
-    )
+    ) {
+        override fun toString() = "Credentials([REDACTED])"
+    }
 
     fun sign(
         method: String,

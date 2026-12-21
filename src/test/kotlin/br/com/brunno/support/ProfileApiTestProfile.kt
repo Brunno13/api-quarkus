@@ -5,7 +5,7 @@ import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import io.quarkus.test.junit.QuarkusTestProfile
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.enterprise.inject.Alternative
@@ -33,7 +33,7 @@ class ProfileApiTestProfile : QuarkusTestProfile {
 
 @Alternative
 @ApplicationScoped
-class TestProfileUserRepository : UserRepository {
+class TestProfileUserRepository : UserProfileRepository {
     companion object {
         val SELF_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000101")
         val OTHER_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000102")
@@ -81,11 +81,11 @@ class TestProfileUserRepository : UserRepository {
     override fun updateName(
         id: UUID,
         name: String,
-    ): Boolean {
+    ): User? {
         val current = users[id]
-        if (current == null) return false
+        if (current == null) return null
         users[id] = current.copy(name = name)
-        return true
+        return users[id]
     }
 
     override fun reserveAvatar(
@@ -107,11 +107,11 @@ class TestProfileUserRepository : UserRepository {
         id: UUID,
         expectedKey: String?,
         avatar: UserAvatar?,
-    ): Boolean {
+    ): User? {
         val current = users[id]
-        if (current == null || current.avatar?.key != expectedKey) return false
+        if (current == null || current.avatar?.key != expectedKey) return null
         users[id] = current.copy(avatar = avatar)
-        return true
+        return users[id]
     }
 }
 

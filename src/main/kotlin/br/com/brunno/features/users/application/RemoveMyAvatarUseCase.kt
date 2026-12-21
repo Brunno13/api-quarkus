@@ -1,7 +1,7 @@
 package br.com.brunno.features.users.application
 
 import br.com.brunno.features.users.domain.AvatarStorage
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import io.quarkus.arc.properties.IfBuildProperty
 import jakarta.enterprise.context.ApplicationScoped
 import java.util.UUID
@@ -17,13 +17,13 @@ import java.util.UUID
     stringValue = "true",
 )
 class RemoveMyAvatarUseCase(
-    private val repository: UserRepository,
+    private val repository: UserProfileRepository,
     private val storage: AvatarStorage,
 ) {
     fun execute(userId: UUID) {
         val avatar = ProfileUserLookup.requireUser(repository, userId).avatar ?: return
 
-        if (!repository.updateAvatar(userId, avatar.key, null)) {
+        if (repository.updateAvatar(userId, avatar.key, null) == null) {
             ProfileUserLookup.resolveFailedSwap(repository, userId)
         }
 

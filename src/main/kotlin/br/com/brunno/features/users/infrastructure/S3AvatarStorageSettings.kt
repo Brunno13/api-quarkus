@@ -19,6 +19,8 @@ data class S3AvatarStorageSettings(
     val accessKeyId: String?,
     val secretAccessKey: String?,
 ) {
+    override fun toString() = "S3AvatarStorageSettings(enabled=$enabled, [REDACTED])"
+
     companion object {
         const val DEFAULT_PREFIX = "avatars/"
         const val DEFAULT_PATH_STYLE_ACCESS = true

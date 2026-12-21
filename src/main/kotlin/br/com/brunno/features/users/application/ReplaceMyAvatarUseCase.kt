@@ -3,7 +3,7 @@ package br.com.brunno.features.users.application
 import br.com.brunno.features.users.domain.AvatarStorage
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
-import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.features.users.domain.UserProfileRepository
 import io.quarkus.arc.properties.IfBuildProperty
 import jakarta.enterprise.context.ApplicationScoped
 import org.eclipse.microprofile.config.inject.ConfigProperty
@@ -17,7 +17,7 @@ import java.util.UUID
     stringValue = "true",
 )
 class ReplaceMyAvatarUseCase(
-    private val repository: UserRepository,
+    private val repository: UserProfileRepository,
     private val storage: AvatarStorage,
     @ConfigProperty(name = "app.storage.avatars.prefix", defaultValue = "avatars/")
     private val prefix: String,
@@ -49,12 +49,13 @@ class ReplaceMyAvatarUseCase(
         // upload deadline. A committed swap consumes it atomically.
         storage.put(key, content, inspected.contentType)
         val cleanup = AvatarCleanup(repository, storage)
-        if (!repository.updateAvatar(userId, current.avatar?.key, avatar)) {
+        val updated = repository.updateAvatar(userId, current.avatar?.key, avatar)
+        if (updated == null) {
             cleanup.deleteRetired(userId, key)
             ProfileUserLookup.resolveFailedSwap(repository, userId)
         }
 
         current.avatar?.key?.let { cleanup.deleteRetired(userId, it) }
-        return current.copy(avatar = avatar)
+        return updated
     }
 }
