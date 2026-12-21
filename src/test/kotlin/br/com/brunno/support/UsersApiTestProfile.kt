@@ -46,4 +46,15 @@ class TestUserRepository : UserRepository {
 
         return user
     }
+
+    override fun updateName(
+        id: UUID,
+        name: String,
+    ): Boolean = false
+
+    override fun updateAvatar(
+        id: UUID,
+        expectedKey: String?,
+        avatar: br.com.brunno.features.users.domain.UserAvatar?,
+    ): Boolean = false
 }

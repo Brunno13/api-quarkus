@@ -1,6 +1,7 @@
 package br.com.brunno.features.users.infrastructure
 
 import br.com.brunno.features.users.domain.User
+import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
 import br.com.brunno.features.users.domain.UserRepository
 import br.com.brunno.features.users.domain.UserRole
@@ -176,6 +177,71 @@ class MongoUserRepositoryIntegrationTest {
             collection.deleteOne(
                 Filters.eq("_id", duplicateId.toString()),
             )
+        }
+    }
+
+    @Test
+    fun `updates name and persists the change`() {
+        val id = UUID.randomUUID()
+        val user = User(id = id, name = "Before Rename", email = "rename-${UUID.randomUUID()}@example.com")
+
+        val collection =
+            mongoClient
+                .getDatabase(databaseName)
+                .getCollection("users")
+
+        try {
+            repository.create(user)
+
+            assertEquals(true, repository.updateName(id, "After Rename"))
+            assertEquals("After Rename", repository.findById(id)?.name)
+            assertEquals(false, repository.updateName(UUID.randomUUID(), "Missing"))
+        } finally {
+            collection.deleteOne(Filters.eq("_id", id.toString()))
+        }
+    }
+
+    @Test
+    fun `replaces avatar with compare-and-swap semantics`() {
+        val id = UUID.randomUUID()
+        val email = "avatar-${UUID.randomUUID()}@example.com"
+        val user = User(id = id, name = "Avatar User", email = email)
+
+        val collection =
+            mongoClient
+                .getDatabase(databaseName)
+                .getCollection("users")
+
+        try {
+            repository.create(user)
+            val first =
+                UserAvatar(
+                    key = "avatars/first",
+                    contentType = "image/png",
+                    sizeBytes = 10L,
+                    width = 1,
+                    height = 1,
+                    updatedAt = java.time.Instant.parse("2027-01-01T00:00:00Z"),
+                )
+            val second = first.copy(key = "avatars/second")
+
+            // First set requires no previous avatar.
+            assertEquals(true, repository.updateAvatar(id, null, first))
+            assertEquals(first, repository.findById(id)?.avatar)
+
+            // Stale expected key is rejected and leaves the stored avatar intact.
+            assertEquals(false, repository.updateAvatar(id, null, second))
+            assertEquals(first, repository.findById(id)?.avatar)
+
+            // Current key swaps to the new avatar.
+            assertEquals(true, repository.updateAvatar(id, "avatars/first", second))
+            assertEquals(second, repository.findById(id)?.avatar)
+
+            // Clearing requires the current key and removes the reference.
+            assertEquals(true, repository.updateAvatar(id, "avatars/second", null))
+            assertEquals(null, repository.findById(id)?.avatar)
+        } finally {
+            collection.deleteOne(Filters.eq("_id", id.toString()))
         }
     }
 

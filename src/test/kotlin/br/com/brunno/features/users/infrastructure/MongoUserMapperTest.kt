@@ -73,6 +73,49 @@ class MongoUserMapperTest {
     }
 
     @Test
+    fun `maps avatar metadata through the MongoDB document`() {
+        val id = UUID.randomUUID()
+        val avatar =
+            br.com.brunno.features.users.domain.UserAvatar(
+                key = "avatars/abc",
+                contentType = "image/png",
+                sizeBytes = 42L,
+                width = 10,
+                height = 20,
+                updatedAt = java.time.Instant.parse("2027-01-01T00:00:00Z"),
+            )
+        val user =
+            User(
+                id = id,
+                name = "With Avatar",
+                email = "avatar@example.com",
+                avatar = avatar,
+            )
+
+        val document = MongoUserMapper.toDocument(user)
+        val restored = MongoUserMapper.toDomain(document)
+
+        assertEquals(avatar, restored.avatar)
+        assertEquals("avatars/abc", document.avatar?.key)
+        assertEquals("2027-01-01T00:00:00Z", document.avatar?.updatedAt)
+    }
+
+    @Test
+    fun `maps user without avatar to a null document field`() {
+        val user =
+            User(
+                id = UUID.randomUUID(),
+                name = "No Avatar",
+                email = "noavatar@example.com",
+            )
+
+        val document = MongoUserMapper.toDocument(user)
+
+        assertEquals(null, document.avatar)
+        assertEquals(null, MongoUserMapper.toDomain(document).avatar)
+    }
+
+    @Test
     fun `stores normalized email in MongoDB document`() {
         val user =
             User(
