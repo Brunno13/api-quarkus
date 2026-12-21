@@ -8,4 +8,22 @@ interface UserRepository {
     fun findByEmail(email: String): User?
 
     fun create(user: User): User
+
+    /** Atomically renames the user. Returns false when the user no longer exists. */
+    fun updateName(
+        id: UUID,
+        name: String,
+    ): Boolean = throw UnsupportedOperationException("updateName is not implemented by this repository")
+
+    /**
+     * Compare-and-swap avatar replacement. Succeeds only when the stored avatar
+     * key equals [expectedKey] (null matches a user without an avatar). Passing
+     * a null [avatar] clears the reference. Returns false on a missing user or
+     * a concurrent modification.
+     */
+    fun updateAvatar(
+        id: UUID,
+        expectedKey: String?,
+        avatar: UserAvatar?,
+    ): Boolean = throw UnsupportedOperationException("updateAvatar is not implemented by this repository")
 }
