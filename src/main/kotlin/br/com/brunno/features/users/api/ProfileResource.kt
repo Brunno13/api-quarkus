@@ -9,6 +9,7 @@ import br.com.brunno.features.users.application.InvalidProfileAccessTokenExcepti
 import br.com.brunno.features.users.application.InvalidProfileNameException
 import br.com.brunno.features.users.application.ProfileAvatarNotFoundException
 import br.com.brunno.features.users.application.ProfileConflictException
+import br.com.brunno.features.users.application.ProfileLimits
 import br.com.brunno.features.users.application.ProfileUserNotFoundException
 import br.com.brunno.features.users.application.RemoveMyAvatarUseCase
 import br.com.brunno.features.users.application.ReplaceMyAvatarUseCase
@@ -141,7 +142,7 @@ class ProfileResource(
         summary = "Replace my avatar",
         description =
             "Uploads a new profile photo in the multipart field \"file\". Content is validated from its real bytes " +
-                "(PNG, JPEG, GIF or WebP; up to 2 MiB and 4096x4096 px); the claimed type and file name are ignored. " +
+                "(static PNG only; up to 2 MiB and 4096x4096 px); the claimed type and file name are ignored. " +
                 "The previous photo is preserved when the upload or the reference swap fails.",
     )
     @APIResponse(
@@ -156,11 +157,11 @@ class ProfileResource(
     )
     @Blocking
     fun uploadAvatar(
-        @FormParam("file") file: FileUpload,
+        @FormParam("file") file: FileUpload?,
     ): ProfileResponse {
-        val uploaded = file.uploadedFile()
-        if (Files.notExists(uploaded) || Files.size(uploaded) <= 0L) {
-            throw InvalidAvatarException("missing file part")
+        val uploaded = file?.uploadedFile() ?: throw InvalidAvatarException("missing file part")
+        if (Files.notExists(uploaded) || Files.size(uploaded) !in 1L..ProfileLimits.MAX_AVATAR_BYTES) {
+            throw InvalidAvatarException("invalid file size")
         }
         val content = Files.readAllBytes(uploaded)
         return ProfileResponse.from(replaceAvatarUseCase.execute(userId(), content))

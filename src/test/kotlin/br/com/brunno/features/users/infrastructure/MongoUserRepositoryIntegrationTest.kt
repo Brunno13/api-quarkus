@@ -29,6 +29,9 @@ class MongoUserRepositoryIntegrationTest {
     lateinit var repository: UserRepository
 
     @Inject
+    lateinit var mongoUsers: MongoUserRepository
+
+    @Inject
     lateinit var mongoClient: MongoClient
 
     @ConfigProperty(name = "quarkus.mongodb.database")
@@ -225,10 +228,18 @@ class MongoUserRepositoryIntegrationTest {
                 )
             val second = first.copy(key = "avatars/second")
 
-            // First set requires no previous avatar.
+            // A pending upload cannot be activated after retirement.
+            assertEquals(true, repository.reserveAvatar(id, "avatars/aborted"))
+            assertEquals(false, repository.reserveAvatar(id, first.key))
+            assertEquals(true, repository.retireAvatar(id, "avatars/aborted"))
+            assertEquals(false, repository.updateAvatar(id, null, first.copy(key = "avatars/aborted")))
+            repository.acknowledgeDeletion(id, "avatars/aborted")
+            assertEquals(true, repository.reserveAvatar(id, first.key))
             assertEquals(true, repository.updateAvatar(id, null, first))
             assertEquals(first, repository.findById(id)?.avatar)
 
+            assertEquals(false, repository.retireAvatar(id, first.key))
+            assertEquals(true, repository.reserveAvatar(id, second.key))
             // Stale expected key is rejected and leaves the stored avatar intact.
             assertEquals(false, repository.updateAvatar(id, null, second))
             assertEquals(first, repository.findById(id)?.avatar)
@@ -237,9 +248,58 @@ class MongoUserRepositoryIntegrationTest {
             assertEquals(true, repository.updateAvatar(id, "avatars/first", second))
             assertEquals(second, repository.findById(id)?.avatar)
 
+            assertEquals(true, repository.retireAvatar(id, first.key))
+            repository.acknowledgeDeletion(id, first.key)
+            assertEquals(false, repository.retireAvatar(id, first.key))
+            assertEquals(false, repository.retireAvatar(id, second.key))
             // Clearing requires the current key and removes the reference.
             assertEquals(true, repository.updateAvatar(id, "avatars/second", null))
+            assertEquals(true, repository.retireAvatar(id, second.key))
             assertEquals(null, repository.findById(id)?.avatar)
+        } finally {
+            collection.deleteOne(Filters.eq("_id", id.toString()))
+        }
+    }
+
+    @Test
+    fun `cleanup retries after failure and recovers only abandoned uploads`() {
+        val id = UUID.randomUUID()
+        val collection = mongoClient.getDatabase(databaseName).getCollection("users")
+        val active = "avatars/$id"
+        val orphan = "avatars/abandoned-$id"
+        val deleted = mutableListOf<String>()
+        val storage =
+            object : br.com.brunno.features.users.domain.AvatarStorage by br.com.brunno.support
+                .InMemoryAvatarStorage() {
+                override fun delete(key: String) {
+                    deleted.add(key)
+                    if (deleted.size == 1) throw IllegalStateException("simulated outage")
+                }
+            }
+        try {
+            repository.create(User(id = id, name = "Profile", email = "$id@example.test"))
+            assertEquals(true, repository.reserveAvatar(id, active))
+            assertEquals(
+                true,
+                repository.updateAvatar(
+                    id,
+                    null,
+                    br.com.brunno.support
+                        .seedSelfAvatar()
+                        .copy(key = active),
+                ),
+            )
+            assertEquals(true, repository.reserveAvatar(id, orphan))
+            val worker = AvatarCleanupWorker(mongoUsers, storage, false)
+            worker.retry()
+            assertEquals(emptyList<String>(), deleted)
+            worker.retry(java.util.Date(Long.MAX_VALUE))
+            assertEquals(listOf(orphan), deleted)
+            val restarted = AvatarCleanupWorker(mongoUsers, storage, false)
+            restarted.retry()
+            restarted.retry()
+            assertEquals(listOf(orphan, orphan), deleted)
+            assertEquals(active, repository.findById(id)?.avatar?.key)
         } finally {
             collection.deleteOne(Filters.eq("_id", id.toString()))
         }

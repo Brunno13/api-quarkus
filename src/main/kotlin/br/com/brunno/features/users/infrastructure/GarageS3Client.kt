@@ -42,7 +42,10 @@ class HttpClientS3Transport(
             HttpRequest
                 .newBuilder(request.url)
                 .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
-        request.headers.forEach { (name, value) -> builder.header(name, value) }
+        // Host is part of the canonical signature. The JDK writes it from the URI.
+        request.headers.forEach { (name, value) ->
+            if (!name.equals("Host", ignoreCase = true)) builder.header(name, value)
+        }
         when (request.method) {
             "GET", "HEAD" -> builder.method(request.method, HttpRequest.BodyPublishers.noBody())
             else -> builder.method(request.method, HttpRequest.BodyPublishers.ofByteArray(request.body ?: EMPTY_BODY))

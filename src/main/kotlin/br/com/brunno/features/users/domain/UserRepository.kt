@@ -15,6 +15,23 @@ interface UserRepository {
         name: String,
     ): Boolean = throw UnsupportedOperationException("updateName is not implemented by this repository")
 
+    /** Reserve a unique key before PUT. An abandoned reservation is recovered after expiry. */
+    fun reserveAvatar(
+        id: UUID,
+        key: String,
+    ): Boolean = throw UnsupportedOperationException()
+
+    /** Atomically retire a reservation or confirm a pending deletion, excluding the active key. */
+    fun retireAvatar(
+        id: UUID,
+        key: String,
+    ): Boolean = throw UnsupportedOperationException()
+
+    fun acknowledgeDeletion(
+        id: UUID,
+        key: String,
+    ): Unit = throw UnsupportedOperationException()
+
     /**
      * Compare-and-swap avatar replacement. Succeeds only when the stored avatar
      * key equals [expectedKey] (null matches a user without an avatar). Passing

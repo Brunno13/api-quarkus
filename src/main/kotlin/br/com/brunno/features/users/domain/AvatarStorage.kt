@@ -32,6 +32,9 @@ class AvatarStorageException(
  * database and never expose credentials or public URLs to clients.
  */
 interface AvatarStorage {
+    /** Fail before reserving a key when storage is disabled. */
+    fun requireEnabled() = Unit
+
     fun put(
         key: String,
         content: ByteArray,

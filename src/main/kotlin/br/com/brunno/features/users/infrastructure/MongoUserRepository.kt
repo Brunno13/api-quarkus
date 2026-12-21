@@ -62,6 +62,50 @@ class MongoUserRepository :
                 Updates.set(NAME_FIELD, name),
             ).matchedCount == 1L
 
+    override fun reserveAvatar(
+        id: UUID,
+        key: String,
+    ): Boolean =
+        mongoCollection()
+            .updateOne(
+                Filters.and(Filters.eq(ID_FIELD, id.toString()), Filters.eq(UPLOAD, null)),
+                Updates.combine(
+                    Updates.set(UPLOAD, key),
+                    Updates.set(
+                        DEADLINE,
+                        java.util.Date.from(
+                            java.time.Instant
+                                .now()
+                                .plusSeconds(UPLOAD_TIMEOUT_SECONDS),
+                        ),
+                    ),
+                ),
+            ).matchedCount == 1L
+
+    override fun retireAvatar(
+        id: UUID,
+        key: String,
+    ): Boolean {
+        val owner = Filters.and(Filters.eq(ID_FIELD, id.toString()), Filters.ne(ACTIVE, key))
+        // Only one of retirement and activation can consume this reservation.
+        val retired =
+            mongoCollection().updateOne(
+                Filters.and(owner, Filters.eq(UPLOAD, key)),
+                Updates.combine(clearUpload(), Updates.addToSet(PENDING, key)),
+            )
+        return retired.matchedCount == 1L ||
+            mongoCollection().countDocuments(Filters.and(owner, Filters.eq(PENDING, key))) == 1L
+    }
+
+    override fun acknowledgeDeletion(
+        id: UUID,
+        key: String,
+    ) {
+        mongoCollection().updateOne(Filters.eq(ID_FIELD, id.toString()), Updates.pull(PENDING, key))
+    }
+
+    private fun clearUpload() = Updates.combine(Updates.unset(UPLOAD), Updates.unset(DEADLINE))
+
     override fun updateAvatar(
         id: UUID,
         expectedKey: String?,
@@ -74,21 +118,25 @@ class MongoUserRepository :
             } else {
                 Filters.eq("$AVATAR_FIELD.$AVATAR_KEY_FIELD", expectedKey)
             }
-        val update =
-            if (avatar == null) {
-                Updates.unset(AVATAR_FIELD)
-            } else {
-                Updates.set(AVATAR_FIELD, MongoUserMapper.toAvatarDocument(avatar))
-            }
-
-        return mongoCollection()
-            .updateOne(
-                Filters.and(Filters.eq(ID_FIELD, id.toString()), expectedCondition),
-                update,
-            ).matchedCount == 1L
+        val filters = mutableListOf(Filters.eq(ID_FIELD, id.toString()), expectedCondition)
+        val changes = mutableListOf<org.bson.conversions.Bson>()
+        if (avatar == null) {
+            changes.add(Updates.unset(AVATAR_FIELD))
+        } else {
+            filters.add(Filters.eq(UPLOAD, avatar.key))
+            changes.add(clearUpload())
+            changes.add(Updates.set(AVATAR_FIELD, MongoUserMapper.toAvatarDocument(avatar)))
+        }
+        if (expectedKey != null) changes.add(Updates.addToSet(PENDING, expectedKey))
+        return mongoCollection().updateOne(Filters.and(filters), Updates.combine(changes)).matchedCount == 1L
     }
 
-    private companion object {
+    companion object {
+        const val UPLOAD = "avatarUpload"
+        const val DEADLINE = "avatarUploadDeadline"
+        const val PENDING = "avatarDeletes"
+        private const val ACTIVE = "avatar.key"
+        private const val UPLOAD_TIMEOUT_SECONDS = 300L
         const val ID_FIELD = "_id"
         const val NAME_FIELD = "name"
         const val AVATAR_FIELD = "avatar"

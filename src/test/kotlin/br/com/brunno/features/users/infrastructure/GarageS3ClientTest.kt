@@ -13,9 +13,9 @@ class GarageS3ClientTest {
     private val settings =
         S3AvatarStorageSettings(
             enabled = true,
-            endpoint = "http://192.168.31.215:3900",
+            endpoint = "http://s3.example.test:3900",
             region = "us-east-1",
-            bucket = "api-quarkus-hml",
+            bucket = "test-bucket",
             pathStyleAccess = true,
             prefix = "avatars/",
             accessKeyId = "test-access-key",
@@ -34,7 +34,7 @@ class GarageS3ClientTest {
         assertEquals(1, transport.requests.size)
         val request = transport.requests.single()
         assertEquals("PUT", request.method)
-        assertEquals("http://192.168.31.215:3900/api-quarkus-hml/avatars/abc", request.url.toString())
+        assertEquals("http://s3.example.test:3900/test-bucket/avatars/abc", request.url.toString())
         assertEquals("image/png", request.headers["Content-Type"])
         val accessKey = request.headers["Authorization"]?.substringAfter("Credential=")?.substringBefore('/')
         assertEquals("test-access-key", accessKey)
@@ -113,6 +113,37 @@ class GarageS3ClientTest {
 
         assertThrows(IllegalStateException::class.java) {
             GarageS3Client(incomplete, RecordingTransport { S3HttpResponse(200, emptyMap(), ByteArray(0)) }, fixedNow)
+        }
+    }
+
+    @Test
+    fun `real JDK transport signs and delivers object requests with the URI host`() {
+        val server =
+            com.sun.net.httpserver.HttpServer
+                .create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val host = "127.0.0.1:${server.address.port}"
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val bytes = "test object".toByteArray()
+        server.createContext("/test-bucket/avatars/photo") { exchange ->
+            exchange.use {
+                val headers = it.requestHeaders
+                if (headers.getFirst("Host") == host && headers.getFirst("Authorization")?.contains("host;") == true) {
+                    requests.add(it.requestMethod)
+                }
+                val response = if (it.requestMethod == "GET") bytes else it.requestBody.readBytes()
+                it.sendResponseHeaders(200, response.size.toLong())
+                it.responseBody.write(response)
+            }
+        }
+        server.start()
+        try {
+            val client = GarageS3Client(settings.copy(endpoint = "http://$host"), HttpClientS3Transport(), fixedNow)
+            client.putObject("avatars/photo", bytes, "image/png")
+            assertArrayEquals(bytes, client.getObject("avatars/photo").content)
+            client.deleteObject("avatars/photo")
+            assertEquals(listOf("PUT", "GET", "DELETE"), requests.toList())
+        } finally {
+            server.stop(0)
         }
     }
 

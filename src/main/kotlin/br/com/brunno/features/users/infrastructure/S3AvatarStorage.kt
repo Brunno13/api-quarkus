@@ -4,6 +4,7 @@ import br.com.brunno.features.users.domain.AvatarStorage
 import br.com.brunno.features.users.domain.AvatarStorageUnavailableException
 import br.com.brunno.features.users.domain.StoredAvatar
 import io.quarkus.arc.properties.IfBuildProperty
+import io.quarkus.runtime.Startup
 import jakarta.annotation.PostConstruct
 import jakarta.enterprise.context.ApplicationScoped
 import org.eclipse.microprofile.config.Config
@@ -15,6 +16,7 @@ import org.eclipse.microprofile.config.Config
  * fails startup instead of falling back to anonymous access. When disabled,
  * every operation reports storage as unavailable.
  */
+@Startup
 @ApplicationScoped
 @IfBuildProperty(
     name = "app.persistence.mongodb.enabled",
@@ -32,6 +34,10 @@ class S3AvatarStorage(
         if (settings.enabled) {
             client = GarageS3Client(settings, HttpClientS3Transport())
         }
+    }
+
+    override fun requireEnabled() {
+        activeClient()
     }
 
     override fun put(

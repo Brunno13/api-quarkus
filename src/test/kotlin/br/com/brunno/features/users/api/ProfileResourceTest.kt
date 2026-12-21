@@ -3,6 +3,7 @@ package br.com.brunno.features.users.api
 import br.com.brunno.support.InMemoryAvatarStorage
 import br.com.brunno.support.ProfileApiTestProfile
 import br.com.brunno.support.TestProfileUserRepository
+import br.com.brunno.support.png
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.TestProfile
 import io.restassured.RestAssured.given
@@ -33,25 +34,6 @@ class ProfileResourceTest {
             .issuer("api-quarkus")
             .subject(id.toString())
             .sign()
-
-    private fun png(
-        width: Int = 1,
-        height: Int = 1,
-    ): ByteArray {
-        val bytes = ByteArray(24)
-        byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A).copyInto(bytes)
-        bytes[11] = 13
-        "IHDR".toByteArray().copyInto(bytes, 12)
-        bytes[16] = (width shr 24).toByte()
-        bytes[17] = (width shr 16).toByte()
-        bytes[18] = (width shr 8).toByte()
-        bytes[19] = width.toByte()
-        bytes[20] = (height shr 24).toByte()
-        bytes[21] = (height shr 16).toByte()
-        bytes[22] = (height shr 8).toByte()
-        bytes[23] = height.toByte()
-        return bytes
-    }
 
     @Test
     fun `profile without token returns 401`() {
@@ -100,6 +82,63 @@ class ProfileResourceTest {
             .statusCode(200)
             .body("name", equalTo("New Name"))
             .body("email", equalTo("self@example.test"))
+    }
+
+    @Test
+    fun `name length is checked after trimming`() {
+        val name = "a".repeat(100)
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("application/json")
+            .body(mapOf("name" to " $name "))
+            .put("/profile/me")
+            .then()
+            .statusCode(200)
+            .body("name", equalTo(name))
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("application/json")
+            .body(mapOf("name" to name + "b"))
+            .put("/profile/me")
+            .then()
+            .statusCode(400)
+    }
+
+    @Test
+    fun `rejected uploads and other account removal preserve current bytes`() {
+        val path = "/profile/me/avatar"
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        val original = png(3, 4)
+
+        fun upload(bytes: ByteArray) =
+            given()
+                .auth()
+                .oauth2(token)
+                .multiPart("file", "photo.png", bytes, "image/png")
+                .put(path)
+                .then()
+        upload(original).statusCode(200)
+        upload(original.copyOf(24)).statusCode(400)
+        upload(png(4097, 1)).statusCode(400)
+        upload(original.copyOf(2 * 1024 * 1024 + 1)).statusCode(400)
+        given()
+            .auth()
+            .oauth2(tokenFor(TestProfileUserRepository.OTHER_ID))
+            .delete(path)
+            .then()
+            .statusCode(204)
+        org.junit.jupiter.api.Assertions
+            .assertArrayEquals(
+                original,
+                given()
+                    .auth()
+                    .oauth2(token)
+                    .get(path)
+                    .asByteArray(),
+            )
     }
 
     @Test

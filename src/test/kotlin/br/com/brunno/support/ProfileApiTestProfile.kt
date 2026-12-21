@@ -88,6 +88,21 @@ class TestProfileUserRepository : UserRepository {
         return true
     }
 
+    override fun reserveAvatar(
+        id: UUID,
+        key: String,
+    ) = true
+
+    override fun retireAvatar(
+        id: UUID,
+        key: String,
+    ) = findById(id)?.avatar?.key != key
+
+    override fun acknowledgeDeletion(
+        id: UUID,
+        key: String,
+    ) = Unit
+
     override fun updateAvatar(
         id: UUID,
         expectedKey: String?,

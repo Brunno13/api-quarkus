@@ -2,6 +2,7 @@ package br.com.brunno.features.users.api
 
 import br.com.brunno.support.ProfileStorageFailureTestProfile
 import br.com.brunno.support.TestProfileUserRepository
+import br.com.brunno.support.png
 import br.com.brunno.support.seedSelfAvatar
 import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.TestProfile
@@ -29,16 +30,6 @@ class ProfileStorageFailureTest {
             .issuer("api-quarkus")
             .subject(id.toString())
             .sign()
-
-    private fun png(): ByteArray {
-        val bytes = ByteArray(24)
-        byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A).copyInto(bytes)
-        bytes[11] = 13
-        "IHDR".toByteArray().copyInto(bytes, 12)
-        bytes[19] = 1
-        bytes[23] = 1
-        return bytes
-    }
 
     @Test
     fun `upload fails with 500 when storage fails and profile stays without avatar`() {

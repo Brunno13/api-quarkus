@@ -27,6 +27,6 @@ class RemoveMyAvatarUseCase(
             ProfileUserLookup.resolveFailedSwap(repository, userId)
         }
 
-        runCatching { storage.delete(avatar.key) }
+        AvatarCleanup(repository, storage).deleteRetired(userId, avatar.key)
     }
 }

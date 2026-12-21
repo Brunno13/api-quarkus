@@ -17,7 +17,7 @@ class SigV4SignerTest {
 
     @Test
     fun `signs a path-style GET with a verifiable signature`() {
-        val url = URI("http://192.168.31.215:3900/bucket/avatars/abc")
+        val url = URI("http://s3.example.test:3900/bucket/avatars/abc")
         val signed =
             SigV4Signer.sign(
                 method = "GET",
@@ -29,7 +29,7 @@ class SigV4SignerTest {
                 region = "us-east-1",
             )
 
-        assertEquals("192.168.31.215:3900", signed["Host"])
+        assertEquals("s3.example.test:3900", signed["Host"])
         assertEquals("20270101T000000Z", signed["X-Amz-Date"])
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -41,7 +41,7 @@ class SigV4SignerTest {
                 method = "GET",
                 canonicalUri = "/bucket/avatars/abc",
                 canonicalHeaders =
-                    "host:192.168.31.215:3900\n" +
+                    "host:s3.example.test:3900\n" +
                         "x-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n" +
                         "x-amz-date:20270101T000000Z",
                 signedHeaders = "host;x-amz-content-sha256;x-amz-date",
@@ -49,7 +49,7 @@ class SigV4SignerTest {
             )
         assertTrue(
             signed["Authorization"]!!.contains("Signature=$expectedSignature"),
-            "Authorization was: ${signed["Authorization"]}",
+            "Unexpected request signature",
         )
         assertTrue(signed["Authorization"]!!.contains("Credential=AKIDEXAMPLE/20270101/us-east-1/s3/aws4_request"))
     }

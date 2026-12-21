@@ -8,14 +8,28 @@ class S3AvatarStorageSettingsTest {
     private val complete =
         S3AvatarStorageSettings(
             enabled = true,
-            endpoint = "http://192.168.31.215:3900",
+            endpoint = "http://s3.example.test:3900",
             region = "us-east-1",
-            bucket = "api-quarkus-hml",
+            bucket = "test-bucket",
             pathStyleAccess = true,
             prefix = "avatars/",
             accessKeyId = "test-access-key",
             secretAccessKey = "test-secret-key",
         )
+
+    @Test
+    fun `rejects unsafe prefixes and endpoints before use`() {
+        listOf("../", "avatars/../", "avatars//", "/").forEach { prefix ->
+            assertThrows(IllegalStateException::class.java) {
+                S3AvatarStorageSettings.requireComplete(complete.copy(prefix = prefix))
+            }
+        }
+        listOf("http://example.test/path", "http://example.test:99999", "http://example.test?x").forEach { endpoint ->
+            assertThrows(IllegalStateException::class.java) {
+                S3AvatarStorageSettings.requireComplete(complete.copy(endpoint = endpoint))
+            }
+        }
+    }
 
     @Test
     fun `complete enabled settings pass validation`() {

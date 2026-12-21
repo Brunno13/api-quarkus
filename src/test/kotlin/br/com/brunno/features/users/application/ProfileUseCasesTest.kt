@@ -7,6 +7,7 @@ import br.com.brunno.features.users.domain.StoredAvatar
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserRepository
+import br.com.brunno.support.png
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -18,16 +19,6 @@ import java.util.UUID
 
 class ProfileUseCasesTest {
     private val userId = UUID.randomUUID()
-
-    private fun png(): ByteArray {
-        val bytes = ByteArray(24)
-        byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A).copyInto(bytes)
-        bytes[11] = 13
-        "IHDR".toByteArray().copyInto(bytes, 12)
-        bytes[19] = 1
-        bytes[23] = 1
-        return bytes
-    }
 
     private fun avatar(
         key: String,
@@ -228,6 +219,21 @@ class ProfileUseCasesTest {
             stored = current.copy(name = name)
             return true
         }
+
+        override fun reserveAvatar(
+            id: UUID,
+            key: String,
+        ) = true
+
+        override fun retireAvatar(
+            id: UUID,
+            key: String,
+        ) = findById(id)?.avatar?.key != key
+
+        override fun acknowledgeDeletion(
+            id: UUID,
+            key: String,
+        ) = Unit
 
         override fun updateAvatar(
             id: UUID,

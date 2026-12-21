@@ -10,13 +10,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty
 import java.time.Clock
 import java.util.UUID
 
-/**
- * Stores a new avatar object before swapping the persisted reference. A
- * failed store leaves the previous avatar intact; a failed swap discards the
- * new object. The previous object is deleted only after the swap succeeds,
- * and only on a best-effort basis: access is already revoked by the metadata
- * change.
- */
+/** A durable reservation survives a process crash or an ambiguous write result. */
 @ApplicationScoped
 @IfBuildProperty(
     name = "app.persistence.mongodb.enabled",
@@ -37,8 +31,9 @@ class ReplaceMyAvatarUseCase(
         val inspected = AvatarImageInspector.inspect(content)
         val current = ProfileUserLookup.requireUser(repository, userId)
 
+        storage.requireEnabled()
         val key = prefix + UUID.randomUUID().toString()
-        storage.put(key, content, inspected.contentType)
+        if (!repository.reserveAvatar(userId, key)) throw ProfileConflictException()
 
         val avatar =
             UserAvatar(
@@ -50,16 +45,16 @@ class ReplaceMyAvatarUseCase(
                 updatedAt = Clock.systemUTC().instant(),
             )
 
+        // If PUT or CAS throws, leave the reservation for reconciliation after the
+        // upload deadline. A committed swap consumes it atomically.
+        storage.put(key, content, inspected.contentType)
+        val cleanup = AvatarCleanup(repository, storage)
         if (!repository.updateAvatar(userId, current.avatar?.key, avatar)) {
-            deleteBestEffort(key)
+            cleanup.deleteRetired(userId, key)
             ProfileUserLookup.resolveFailedSwap(repository, userId)
         }
 
-        current.avatar?.key?.let { previousKey -> deleteBestEffort(previousKey) }
+        current.avatar?.key?.let { cleanup.deleteRetired(userId, it) }
         return current.copy(avatar = avatar)
-    }
-
-    private fun deleteBestEffort(key: String) {
-        runCatching { storage.delete(key) }
     }
 }
