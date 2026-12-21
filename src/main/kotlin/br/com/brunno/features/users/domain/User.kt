@@ -7,4 +7,5 @@ data class User(
     val name: String,
     val email: String,
     val roles: Set<UserRole> = setOf(UserRole.USER),
+    val avatar: UserAvatar? = null,
 )

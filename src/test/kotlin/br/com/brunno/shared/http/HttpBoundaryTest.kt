@@ -143,8 +143,20 @@ class TrustedHttpBoundaryTest {
                 .options("/users/00000000-0000-0000-0000-000000000001/credentials")
         assertEquals(200, response.statusCode)
         assertEquals(WEB_ORIGIN, response.header("Access-Control-Allow-Origin"))
-        assertEquals(setOf("GET", "POST", "PUT"), response.headerValues("Methods"))
+        assertEquals(setOf("GET", "POST", "PUT", "DELETE"), response.headerValues("Methods"))
         assertEquals(setOf("Authorization", "Content-Type"), response.headerValues("Headers"))
+    }
+
+    @Test
+    fun `only approved browser origins can preflight avatar removal`() {
+        fun preflight(origin: String) =
+            given()
+                .header("Origin", origin)
+                .header("Access-Control-Request-Method", "DELETE")
+                .header("Access-Control-Request-Headers", "Authorization")
+                .options("/profile/me/avatar")
+        assertEquals(200, preflight(WEB_ORIGIN).statusCode)
+        assertEquals(403, preflight("https://unlisted.example.test").statusCode)
     }
 
     private fun io.restassured.response.Response.headerValues(suffix: String) =

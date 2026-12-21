@@ -1,8 +1,10 @@
 package br.com.brunno.features.users.infrastructure
 
 import br.com.brunno.features.users.domain.User
+import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmail
 import br.com.brunno.features.users.domain.UserRole
+import java.time.Instant
 import java.util.UUID
 
 object MongoUserMapper {
@@ -12,6 +14,17 @@ object MongoUserMapper {
             name = user.name
             email = UserEmail.normalize(user.email)
             roles = user.roles.map { it.name }.sorted()
+            avatar = user.avatar?.let(::toAvatarDocument)
+        }
+
+    fun toAvatarDocument(avatar: UserAvatar): MongoUserAvatarDocument =
+        MongoUserAvatarDocument().apply {
+            key = avatar.key
+            contentType = avatar.contentType
+            sizeBytes = avatar.sizeBytes
+            width = avatar.width
+            height = avatar.height
+            updatedAt = avatar.updatedAt.toString()
         }
 
     fun toDomain(document: MongoUserDocument): User {
@@ -28,6 +41,17 @@ object MongoUserMapper {
                 document.roles
                     .map(UserRole::valueOf)
                     .toSet(),
+            avatar = document.avatar?.let(::toAvatarDomain),
         )
     }
+
+    private fun toAvatarDomain(document: MongoUserAvatarDocument): UserAvatar =
+        UserAvatar(
+            key = document.key,
+            contentType = document.contentType,
+            sizeBytes = document.sizeBytes,
+            width = document.width,
+            height = document.height,
+            updatedAt = Instant.parse(document.updatedAt),
+        )
 }

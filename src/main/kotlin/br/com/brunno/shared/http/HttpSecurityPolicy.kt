@@ -37,7 +37,7 @@ class HttpSecurityPolicy(
         require(cors.enabled() && !cors.accessControlAllowCredentials().orElse(true)) {
             "CORS filtering must be enabled with credentials disabled"
         }
-        require(cors.methods().orElse(emptyList()).toSet() == setOf("GET", "POST", "PUT")) {
+        require(cors.methods().orElse(emptyList()).toSet() == setOf("GET", "POST", "PUT", "DELETE")) {
             "CORS methods must match the API contract"
         }
         require(cors.headers().orElse(emptyList()).toSet() == setOf("Authorization", "Content-Type")) {
