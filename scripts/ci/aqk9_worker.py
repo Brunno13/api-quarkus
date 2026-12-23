@@ -20,28 +20,34 @@ if __name__ == "__main__":
     sys.path.insert(0, str(INSTALL))
 
 import aqk9_build as build
-from aqk8_release import Publisher, one, read_file, require, sha256
+from aqk8_release import VERSION, Publisher, one, read_file, require, sha256
 from aqk9_oci import document
 
 
 def invocation(policy, env):
-    require(env.get("CI_REPO") == policy["repository"] and env.get("CI_PIPELINE_EVENT") == "push"
-            and env.get("CI_COMMIT_BRANCH") == "main" and env.get("CI_COMMIT_REF") == "refs/heads/main",
+    require(env.get("CI_REPO") == policy["repository"] and env.get("CI_PIPELINE_EVENT") == "tag"
+            and re.fullmatch(r"refs/tags/v" + VERSION, env.get("CI_COMMIT_REF", "")),
             "unauthorized context")
     require(not any(k.startswith("PLUGIN_") or k in ("DOCKER_AUTH_CONFIG", "GITEA_REGISTRY_TOKEN",
                                                      "AQK_TAG_POLICY_READ") for k in env), "unexpected setting")
     number, attempt = env.get("CI_PIPELINE_NUMBER", ""), env.get("CI_PIPELINE_RERUNS") or "0"
     require(re.fullmatch("[1-9][0-9]{0,17}", number) and re.fullmatch("0|[1-9][0-9]{0,8}", attempt),
             "invalid execution")
-    return Publisher(policy, "push", int(number), int(attempt), env["CI_COMMIT_SHA"])
+    return Publisher(policy, "tag", int(number), int(attempt), env["CI_COMMIT_SHA"])
 
 
 def authorize(pub):
     version = pub.identity()
     run = pub.woodpecker(f"/pipelines/{pub.number}")
-    require(run["event"] == "push" and run["status"] == "running" and run["branch"] == "main"
-            and run["ref"] == "refs/heads/main" and run["commit"] == pub.commit
-            and run["number"] == pub.number and run["rerun_count"] == pub.attempt, "wrong active producer")
+    tag = "v" + version
+    require(re.fullmatch(VERSION, version) and run["event"] == "tag" and run["status"] == "running"
+            and run["ref"] == "refs/tags/" + tag and run["sender"] in pub.maintainers
+            and run["commit"] == pub.commit and run["number"] == pub.number
+            and run["rerun_count"] == pub.attempt, "wrong active producer")
+    target = pub.forge("/tags/" + tag)
+    require(target["name"] == tag and target["commit"]["sha"] == pub.commit, "tag moved")
+    pub.producer(run)
+    pub.check_version_floor(version)
     children = one(run["workflows"], "build-jvm", "running")["children"]
     one(children, "build-oci-arm64", "running")
     for name in ("prepare-oci-workspace", "prepare-native-sources"):

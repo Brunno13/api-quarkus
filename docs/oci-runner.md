@@ -15,8 +15,8 @@ reviewed local image IDs and avoid command or environment overrides.
 | Event | Behavior of the reviewed workflow |
 | --- | --- |
 | PR targeting main | Build and verify the JVM package without host mounts or publication credentials |
-| Push to protected main | Only `build-oci-arm64` gets the three fixed mounts. Only `retain-candidate` receives the writer |
-| Version tag | Only the publisher promotes verified candidates, without host mounts or a rebuild |
+| Push to protected main | Run the ten gates and disposable JVM `http-e2e-prod` without host mounts, Native/OCI builds or publication credentials |
+| Protected version tag | Only `build-oci-arm64` gets the three fixed mounts (without credentials). Only `publish-release` receives the writer and tag policy reader (without Docker socket) |
 
 These conditions describe the checked-in YAML. A modified workflow can
 request different mounts before the worker starts. The plugin validates its
@@ -40,7 +40,8 @@ Build offline with `docker build --network=none --pull=false --provenance=false 
 Verify image ID, installed file hashes, ownership and permissions. Check the
 fixed isolated Python entrypoint, empty command and `pull: false`. Refuse
 overrides, additional settings, publication credentials and user-supplied
-environment. The plugin checks the active repository, main revision,
+environment. The plugin checks the active repository, protected main revision, matching
+release tag, authorized sender, passing 10/10 push checks on that commit,
 pipeline, attempt, workflow, step and prior evidence via public trusted APIs
 before building and before returning the two OCI layouts. It copies selected
 inputs as data, rejects links and compares helpers with the installed bytes.
@@ -83,10 +84,11 @@ layouts, image loads and exports. Test the JVM and Native images sequentially.
   without a socket or credentials. Confirm ARM64 execution and mount
   visibility with the preflight. Verify all ten PR checks and confirm the
   worker and publishers are skipped on the PR.
-- Validate the authorized main push and refuse another SHA, attempt or
-  repository. Confirm local image IDs, no socket in child containers and
-  no credentials in the build plugin. Correlate logs by SHA, pipeline and
-  attempt. Measure complete workflow duration from CI timestamps and sample
+- Validate the authorized release tag and refuse another SHA, attempt, event or
+  repository. Confirm PRs and main pushes skip both worker and publisher, with
+  no Docker socket in PR/push steps or child containers and no credentials in
+  the build plugin. Correlate logs by SHA, pipeline and attempt. Measure
+  complete workflow duration from CI timestamps and sample
   CPU, memory and disk on the host for the corresponding containers.
   `AQK9_COMPILE_SECONDS`, optional `AQK9_COMPILER_PEAK_RSS`,
   `AQK9_VARIANT_SECONDS` and `AQK9_OCI_SECONDS` cover only parts of the run.

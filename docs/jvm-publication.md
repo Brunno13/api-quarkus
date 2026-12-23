@@ -1,20 +1,22 @@
 # JVM package publication
 
 The repository runs offline publication tests in `build-jvm` on pull requests
-and retains candidates on protected main pushes. The tag workflow is configured
-to promote an eligible stable candidate without recompiling it. The installed
-publisher also requires [both ARM64 images](oci-publication.md) and their
-physical acceptance for a release. Validate this joint installation separately.
+and pushes to protected `main` without publishing candidates or images. A
+protected release tag (`refs/tags/v*`) builds, validates in isolated QEMU E2E,
+and directly publishes the JVM archive together with [both ARM64 images](oci-publication.md).
+Validate this joint installation separately.
 
 ### Current installation model
 
-Retention and promotion use the same administrator-installed local publisher image with
-`pull: false` and the existing package-writing secret `gitea_registry_token`.
-Promotion also requires the repository-scoped `aqk_tag_policy_read` secret with
+Release publication uses the administrator-installed local publisher image with
+`pull: false`, the package-writing secret `gitea_registry_token` (as
+`release_write`), and the repository-scoped `aqk_tag_policy_read` secret with
 Gitea repository read access, limited to public repositories where supported.
-Restrict this secret to the publisher image and the Tag event; never use it
-for pull requests or ordinary build steps. The writer is reused for both
-operations, but each step receives only its own writer setting.
+Restrict both secrets to the publisher image and the Tag event; never use them
+for pull requests, pushes to `main`, or ordinary build steps.
+When migrating from the earlier candidate-retention workflow, remove the `push`
+event from `gitea_registry_token`'s secret filter in Woodpecker as a required
+operational cutover step (pending final AQK-20 rollout).
 The image must contain the reviewed publisher and a separately installed policy.
 Do not execute checkout commands in the publisher step or mount the Docker
 socket. Verify the exact local image ID and publisher/policy hashes at installation.
@@ -58,10 +60,13 @@ Example installation policy for a public user and repository on a private networ
   "repoId": 8,
   "service": "catalog-api",
   "image": "catalog-api",
-  "lastStableVersion": "1.0.0",
   "tagCreators": ["maintainer"]
 }
 ```
+
+No static `lastStableVersion` is required: the publisher queries existing Git
+`v*` tags and OCI registry tags read-only to prevent downgrades while allowing
+idempotent reruns and partial recovery.
 
 Use the numeric Woodpecker repository ID and the exact Gitea full name.
 Both API origins must use HTTPS. Public reads of pipeline metadata, step
@@ -96,14 +101,15 @@ current administrative-trust installation. The target remains to:
 
 ## Events and evidence
 
-The release-tag workflow runs only wake and promotion (plus the normal checkout);
-no JVM build, tests or MongoDB service are scheduled for the tag.
+PRs and pushes to `main` never build ARM64 images, mount the Docker socket, or
+receive publication secrets. Release tags execute the full build, disposable
+`http-e2e-prod`, ARM64 OCI build/E2E and direct publication in one workflow.
 
 | Event | Operation |
 | --- | --- |
-| PR to main | Test the build, extraction, log guards and publication rules offline. No package credentials. |
-| Push to main | Test the extracted JVM candidate and both ARM64 images before retaining all three. Other checks may still be running. |
-| Protected release tag | Verify the producer and physical acceptance. Promote retained bytes without compilation, tests or MongoDB setup. |
+| PR to main | Build and verify the fast-jar and run offline packaging, log guard and publication tests. No MongoDB E2E, Docker socket or package credentials. |
+| Push to main | Run all ten gates including disposable `http-e2e-prod` on the extracted fast-jar. No Native/OCI build, Docker socket, candidate retention or package credentials. |
+| Protected release tag | Verify protected `main` tip, 10/10 push checks, tag policy and dynamic version floor; build, test in E2E/QEMU and directly publish the JVM archive and both ARM64 images; print the Portainer `image:` reference. |
 
 An archive contains the complete `quarkus-app/` tree. The extraction fingerprint
 is SHA-256 over sorted ASCII lines of the form `<sha256>  quarkus-app/<path>`
@@ -122,39 +128,43 @@ separate pre-test manifest. Each file is limited to 128 MiB.
 
 | Package | Version |
 | --- | --- |
-| `<service>-candidate` | `<full-commit-sha>.<pipeline-number>.<rerun-count>` |
 | `<service>` | Stable project version, for example `1.2.3` for tag `v1.2.3` |
 
-Retention accepts stable and snapshot project versions. Promotion requires a
-stable numeric version and the exact protected main tip. Candidates are eligible
-for seven days from the producer's successful E2E step. Expiry prevents promotion
-and does not delete packages. Plan storage and cleanup separately.
+Publication requires a stable numeric version, the exact protected `main` tip,
+and 10/10 passing push checks on that commit. The tag pipeline's own HTTP and
+image evidence expires after seven days.
 
 The publisher resolves the push from Gitea's latest push summary and verifies
 all ten status links and timestamps against the corresponding Woodpecker
-workflows. It checks each workflow's result, the producer attempt, the exact
-build and test step logs and the hashes of the archive, canonical inventory and
-HTTP evidence. Both logs must agree on archive and inventory, the producer log
+workflows. It checks each push workflow's result, the tag pipeline's own build,
+HTTP E2E and OCI E2E logs, and the hashes of the archive, canonical inventory
+and HTTP evidence. Both logs must agree on archive and inventory, the build log
 must name the expected archive, and the evidence and actual archive contents
 must match the recorded inventory. Older proof lines without the inventory
-are ineligible; a new approved producing run is required. The producer must have finished before the tag pipeline was created. A newer
-attempt cannot borrow an older attempt's package. PR results never qualify.
-Keep the producer logs available for at least the entire eligibility period.
+are ineligible. The push producer must have finished before the tag pipeline
+was created. PR results never qualify. Keep the tag and push logs available
+for at least the entire eligibility period.
 
 ## Recovery
 
 The plugin compares all existing files before writing, rechecks authorization
-before each upload and writes the evidence last. Only an explicit 404 permits
-creation. Each file must match on anonymous download, including after a 409.
-No delete, overwrite, rebuild, fallback to older candidates or automatic tag
-movement is supported. The three writes are not atomic.
+before each upload and writes the evidence last. Transient network timeouts
+and HTTP 500/502/503/504 responses are retried up to three attempts with
+backoff inside the same execution; non-transient errors (such as 3xx, 401, 403
+or 404) fail closed immediately. Only an explicit 404 permits creation. Each
+file must match on anonymous download, including after a 409.
+No delete, overwrite, fallback to older versions or automatic tag movement is
+supported. The three artifacts are not published atomically.
 
-After an interrupted release, inspect all three files. Retry the same protected
-tag operation only while the same producer is eligible. Identical files are
-reused. If content differs, stop and investigate the writer and provenance.
-For a failed retention attempt, rerun the approved main pipeline and verify
-the new attempt and its checks before creating a tag. Never reuse a stale tag
-event for a later producer. Keep package and log data out of failure reports.
+Re-running `publish-release` against identical verified bytes is idempotent
+and reuses any files or manifests already written. However, a full Woodpecker
+pipeline rerun increments `CI_PIPELINE_RERUNS`, changing `pipelineReruns`,
+`aqk.reruns` and build timestamps, which produces different digests. If an
+interrupted release leaves a tag partially published and the exact original
+bytes are no longer available, preserve the immutable artifacts already
+published and advance to a new patch version (`vX.Y.(Z+1)`). Never overwrite
+or delete conflicting tags or packages. Keep package and log data out of
+failure reports.
 
 Run `python3 -B scripts/ci/test_aqk8_release.py` for the offline registry and
 policy tests. Real secret filters, protected tag delivery, registry permissions

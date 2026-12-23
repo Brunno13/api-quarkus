@@ -132,11 +132,13 @@ class AqkHttpE2e {
         Path dir = Path.of("build/artifacts");
         ObjectNode meta = (ObjectNode) JSON.readTree(dir.resolve(name + ".json").toFile());
         String sha = System.getenv("CI_COMMIT_SHA");
+        String event = System.getenv("CI_PIPELINE_EVENT");
         String reruns = System.getenv("CI_PIPELINE_RERUNS");
         if (reruns == null || reruns.isEmpty()) reruns = "0";
+        boolean validContext = ("push".equals(event) && "main".equals(System.getenv("CI_COMMIT_BRANCH")))
+                || ("tag".equals(event) && ("refs/tags/v" + version).equals(System.getenv("CI_COMMIT_REF")));
         check(sha.matches("[a-f0-9]{40}") && sha.equals(meta.required("commitSha").textValue())
-                && "push".equals(System.getenv("CI_PIPELINE_EVENT")) && "main".equals(System.getenv("CI_COMMIT_BRANCH"))
-                && "push".equals(meta.path("event").textValue()) && meta.path("dirty").isBoolean()
+                && validContext && event.equals(meta.path("event").textValue()) && meta.path("dirty").isBoolean()
                 && !meta.path("dirty").booleanValue() && meta.path("schemaVersion").asInt() == 1
                 && meta.path("pipelineNumber").isIntegralNumber() && run.equals(meta.path("pipelineNumber").asText())
                 && meta.path("pipelineReruns").isIntegralNumber() && reruns.equals(meta.path("pipelineReruns").asText())

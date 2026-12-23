@@ -17,8 +17,14 @@ export MONGODB_DATABASE="api_quarkus_it_ci_${CI_PIPELINE_NUMBER}"
 export MONGOSH_DISABLE_TELEMETRY=1
 
 if [[ ${1:-} == prepare-e2e || ${1:-} == http-e2e ]]; then
-  [[ ${CI_PIPELINE_EVENT:-} == push && ${CI_COMMIT_BRANCH:-} == main &&
-     ${CI_COMMIT_SHA:-} =~ ^[a-f0-9]{40}$ ]] || fail 'expected a main push'
+  [[ ${CI_COMMIT_SHA:-} =~ ^[a-f0-9]{40}$ ]] || fail 'invalid commit SHA'
+  if [[ ${CI_PIPELINE_EVENT:-} == push && ${CI_COMMIT_BRANCH:-} == main ]]; then
+    :
+  elif [[ ${CI_PIPELINE_EVENT:-} == tag && ${CI_COMMIT_REF:-} =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    :
+  else
+    fail 'expected a main push or release tag'
+  fi
   export MONGODB_DATABASE="api_quarkus_it_e2e_${CI_PIPELINE_NUMBER}"
   export AQK_HTTP_E2E=1
 fi

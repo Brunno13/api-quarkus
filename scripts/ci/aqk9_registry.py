@@ -2,9 +2,14 @@
 import base64
 import http.client
 import re
+import time
 from urllib.parse import urlsplit
 
 from aqk9_oci import DIGEST, MANIFEST, MAX_JSON, digest, document
+
+RETRY_DELAYS = (1, 2)
+TRANSIENT_STATUS = (500, 502, 503, 504)
+TRANSIENT_ERRORS = (TimeoutError, OSError, http.client.HTTPException)
 
 
 def require(ok):
@@ -51,16 +56,28 @@ class Registry:
 
     def call(self, method, suffix, *, data=None, media=None, limit=MAX_JSON):
         write = method in ("PUT", "POST")
-        headers = {"Accept": MANIFEST if suffix.startswith("manifests/") else "*/*"}
-        if media:
-            headers["Content-Type"] = media
-        if write not in self.tokens:
-            self.tokens[write] = self.token(write)
-        headers["Authorization"] = "Bearer " + self.tokens[write]
-        status, response, raw = self.exchange(method, self.root + suffix, headers, data, limit)
-        if status == 401:
-            self.tokens.pop(write, None)
-        return status, response, raw
+        retryable = method in ("GET", "HEAD") or (method == "PUT" and suffix.startswith("manifests/"))
+        attempts = len(RETRY_DELAYS) + 1 if retryable else 1
+        for attempt in range(attempts):
+            headers = {"Accept": MANIFEST if suffix.startswith("manifests/") else "*/*"}
+            if media:
+                headers["Content-Type"] = media
+            if write not in self.tokens:
+                self.tokens[write] = self.token(write)
+            headers["Authorization"] = "Bearer " + self.tokens[write]
+            try:
+                status, response, raw = self.exchange(method, self.root + suffix, headers, data, limit)
+            except TRANSIENT_ERRORS:
+                if attempt >= attempts - 1:
+                    raise
+                time.sleep(RETRY_DELAYS[attempt])
+                continue
+            if status in TRANSIENT_STATUS and attempt < attempts - 1:
+                time.sleep(RETRY_DELAYS[attempt])
+                continue
+            if status == 401:
+                self.tokens.pop(write, None)
+            return status, response, raw
 
     def manifest(self, ref, missing=False):
         require(re.fullmatch(DIGEST, ref) or re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,127}", ref))
@@ -83,20 +100,35 @@ class Registry:
     def ensure_blob(self, item, layout, approve):
         expected = item["digest"]
         require(re.fullmatch(DIGEST, expected))
-        status, _, _ = self.call("HEAD", "blobs/" + expected)
-        require(status in (200, 404))
-        if status == 404:
+        attempts = len(RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            status, _, _ = self.call("HEAD", "blobs/" + expected)
+            require(status in (200, 404))
+            if status == 200:
+                break
             raw = layout.blob(item)
             approve()
-            status, headers, _ = self.call("POST", "blobs/uploads/", data=b"")
-            require(status == 202)
-            location = headers["Location"]
-            if location.startswith(self.origin + "/"):
-                location = location[len(self.origin):]
-            require(re.fullmatch(re.escape(self.root) + r"blobs/uploads/[A-Za-z0-9_-]+", location))
-            suffix = location[len(self.root):] + "?digest=" + expected
-            status, _, _ = self.call("PUT", suffix, data=raw, media="application/octet-stream")
-            require(status in (201, 409))
+            try:
+                status, headers, _ = self.call("POST", "blobs/uploads/", data=b"")
+                if status in TRANSIENT_STATUS and attempt < attempts - 1:
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                require(status == 202)
+                location = headers["Location"]
+                if location.startswith(self.origin + "/"):
+                    location = location[len(self.origin):]
+                require(re.fullmatch(re.escape(self.root) + r"blobs/uploads/[A-Za-z0-9_-]+", location))
+                suffix = location[len(self.root):] + "?digest=" + expected
+                status, _, _ = self.call("PUT", suffix, data=raw, media="application/octet-stream")
+                if status in TRANSIENT_STATUS and attempt < attempts - 1:
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                require(status in (201, 409))
+                break
+            except TRANSIENT_ERRORS:
+                if attempt >= attempts - 1:
+                    raise
+                time.sleep(RETRY_DELAYS[attempt])
         self.blob(item)
 
     def ensure_manifest(self, tag, raw, approve):
@@ -107,6 +139,33 @@ class Registry:
             status, _, _ = self.call("PUT", "manifests/" + tag, data=raw, media=MANIFEST)
             require(status in (201, 409))
         self.verify(tag, raw)
+
+    def tags(self):
+        tags = []
+        suffix = "tags/list?n=1000"
+        for _ in range(20):
+            status, headers, raw = self.call("GET", suffix)
+            if status == 404:
+                require(document(raw)["errors"][0]["code"] == "NAME_UNKNOWN")
+                return []
+            require(status == 200)
+            body = document(raw)
+            found = body.get("tags")
+            require(body.get("name") == f"{self.owner}/{self.name}"
+                    and (found is None or (isinstance(found, list) and all(isinstance(t, str) for t in found))))
+            tags.extend(found or [])
+            link = headers.get("Link")
+            if not link:
+                return tags
+            match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+            if not match:
+                return tags
+            next_url = match.group(1)
+            if next_url.startswith(self.origin + "/"):
+                next_url = next_url[len(self.origin):]
+            require(next_url.startswith(self.root + "tags/list?"))
+            suffix = next_url[len(self.root):]
+        raise ValueError("OCI tag pagination exceeded")
 
     def verify(self, tag, raw):
         require(self.manifest(tag) == raw and self.manifest(digest(raw)) == raw)

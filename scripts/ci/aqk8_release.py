@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 LIMIT = 128 * 1024 * 1024
 WEEK = 7 * 86400
+RETRY_DELAYS = (1, 2)
+TRANSIENT_STATUS = (500, 502, 503, 504)
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 SHA = r"[a-f0-9]{40}"
 HASH = r"[a-f0-9]{64}"
@@ -63,24 +65,33 @@ def request(origin, path, *, auth=None, data=None, missing=False):
     host = urlsplit(origin)
     require(host.scheme == "https" and host.hostname and not host.username and not host.password
             and not host.path and not host.query and not host.fragment, "invalid trusted origin")
-    conn = http.client.HTTPSConnection(host.hostname, host.port, timeout=45)
-    try:
-        headers = {"Authorization": auth} if auth else {}
-        if data is not None:
-            headers["Content-Type"] = "application/octet-stream"
-        conn.request("GET" if data is None else "PUT", path, body=data, headers=headers)
-        response = conn.getresponse()
-        if data is not None:
-            require(response.status in (201, 409), "upload rejected")
-            return None  # A race or a previous partial run always requires readback.
-        if response.status == 404 and missing:
-            return None
-        require(response.status == 200, "read rejected")
-        content = response.read(LIMIT + 1)
-        require(0 < len(content) <= LIMIT, "invalid download size")
-        return content
-    finally:
-        conn.close()
+    attempts = len(RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        conn = http.client.HTTPSConnection(host.hostname, host.port, timeout=45)
+        try:
+            headers = {"Authorization": auth} if auth else {}
+            if data is not None:
+                headers["Content-Type"] = "application/octet-stream"
+            conn.request("GET" if data is None else "PUT", path, body=data, headers=headers)
+            response = conn.getresponse()
+            if response.status in TRANSIENT_STATUS and attempt < attempts - 1:
+                time.sleep(RETRY_DELAYS[attempt])
+                continue
+            if data is not None:
+                require(response.status in (201, 409), "upload rejected")
+                return None  # A race or a previous partial run always requires readback.
+            if response.status == 404 and missing:
+                return None
+            require(response.status == 200, "read rejected")
+            content = response.read(LIMIT + 1)
+            require(0 < len(content) <= LIMIT, "invalid download size")
+            return content
+        except (TimeoutError, OSError, http.client.HTTPException):
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(RETRY_DELAYS[attempt])
+        finally:
+            conn.close()
 
 
 def one(items, name, state):
@@ -101,7 +112,7 @@ class Publisher:
     def __init__(self, policy, event, number, attempt, commit, images=None):
         self.images = images
         self.event, self.number, self.attempt, self.commit = event, number, attempt, commit
-        require(event in ("push", "tag") and number > 0 and attempt >= 0 and re.fullmatch(SHA, commit),
+        require(event == "tag" and number > 0 and attempt >= 0 and re.fullmatch(SHA, commit),
                 "invalid invocation")
         self.gitea, self.ci = policy["gitea"], policy["woodpecker"]
         self.repo, self.service = policy["repository"], policy["service"]
@@ -147,14 +158,10 @@ class Publisher:
     def trigger(self, version):
         pipeline = self.woodpecker(f"/pipelines/{self.number}")
         require(pipeline["number"] == self.number and pipeline["rerun_count"] == self.attempt
-                and pipeline["commit"] == self.commit and pipeline["event"] == self.event
+                and pipeline["commit"] == self.commit and pipeline["event"] == "tag"
                 and pipeline["status"] == "running", "inactive trigger")
         build = one(pipeline["workflows"], "build-jvm", "running")
-        if self.event == "push":
-            require(pipeline["branch"] == "main" and pipeline["ref"] == "refs/heads/main", "wrong push")
-            one(build["children"], "retain-candidate", "running")
-            return pipeline
-        one(build["children"], "promote-release", "running")
+        one(build["children"], "publish-release", "running")
         tag = "v" + version
         require(re.fullmatch(VERSION, version) and pipeline["ref"] == "refs/tags/" + tag
                 and pipeline["sender"] in self.maintainers, "unauthorized release tag")
@@ -167,6 +174,20 @@ class Publisher:
                 and datetime.fromisoformat(rules[0]["updated_at"]).timestamp() <= pipeline["created"],
                 "release tag protection unverified")
         return pipeline
+
+    def check_version_floor(self, version):
+        current = tuple(map(int, version.split(".")))
+        for page in range(1, 21):
+            records = self.forge(f"/tags?limit=50&page={page}")
+            require(isinstance(records, list), "invalid tags response")
+            for row in records:
+                name = row.get("name") if isinstance(row, dict) else None
+                if isinstance(name, str) and re.fullmatch("v" + VERSION, name):
+                    other = tuple(map(int, name[1:].split(".")))
+                    require(other <= current, "downgraded or reserved stable version")
+            if len(records) < 50:
+                return
+        raise Refused("tags pagination exceeded")
 
     def producer(self, trigger):
         # Select one execution from the latest push contexts, never aggregate multiple builds.
@@ -199,7 +220,6 @@ class Publisher:
                     <= trigger["created"]
                     and run["started"] <= workflow["started"] <= workflow["finished"] <= run["finished"],
                     "gate belongs to another execution or failed")
-        one(one(run["workflows"], "build-jvm", "success")["children"], "retain-candidate", "success")
         return run
 
     def step_log(self, run, step):
@@ -247,13 +267,14 @@ class Publisher:
     def authorize(self):
         version = self.identity()
         trigger = self.trigger(version)
-        run = self.producer(trigger) if self.event == "tag" else trigger
-        require(type(run["rerun_count"]) is int and run["rerun_count"] >= 0, "invalid producer attempt")
+        self.producer(trigger)
+        self.check_version_floor(version)
+        require(type(trigger["rerun_count"]) is int and trigger["rerun_count"] >= 0, "invalid producer attempt")
         archive = f"{self.service}-{version}-jvm.tar.gz"
-        proof = self.proof(run, archive)
+        proof = self.proof(trigger, archive)
         if self.images is not None:
-            self.images.authorize(self, version, run, trigger, proof[1])
-        return version, run["number"], run["rerun_count"], *proof
+            self.images.authorize(self, version, trigger, proof[1])
+        return version, trigger["number"], trigger["rerun_count"], *proof
 
     def execute(self):
         approved = self.authorize()
@@ -262,22 +283,16 @@ class Publisher:
         archive = base + ".tar.gz"
         checksum = archive + ".sha256"
         manifest = base + ".json"
-        candidate = f"{self.registry}{self.service}-candidate/{self.commit}.{number}.{attempt}/"
-        target = candidate if self.event == "push" else f"{self.registry}{self.service}/{version}/"
+        target = f"{self.registry}{self.service}/{version}/"
 
-        if self.event == "push":
-            folder = Path("build/artifacts")
-            require(not folder.is_symlink() and not folder.parent.is_symlink(), "linked workspace")
-            evidence = read_file(Path("build/e2e-result.json"))
-            content = read_file(folder / archive)
-            sidecar = read_file(folder / checksum)
-            meta = json.loads(read_file(folder / manifest))
-            require("httpE2e" not in meta and {**meta, "httpE2e": "passed"} == json.loads(evidence),
-                    "candidate differs from HTTP evidence")
-        else:
-            evidence = request(self.gitea, candidate + manifest)
-            content = request(self.gitea, candidate + archive)
-            sidecar = request(self.gitea, candidate + checksum)
+        folder = Path("build/artifacts")
+        require(not folder.is_symlink() and not folder.parent.is_symlink(), "linked workspace")
+        evidence = read_file(Path("build/e2e-result.json"))
+        content = read_file(folder / archive)
+        sidecar = read_file(folder / checksum)
+        meta = json.loads(read_file(folder / manifest))
+        require("httpE2e" not in meta and {**meta, "httpE2e": "passed"} == json.loads(evidence),
+                "candidate differs from HTTP evidence")
         require(sha256(evidence) == evidence_hash and sha256(content) == digest
                 and sidecar == f"{digest}  {archive}\n".encode("ascii"), "candidate digest mismatch")
         meta = json.loads(evidence)
@@ -286,7 +301,7 @@ class Publisher:
                 and meta == dict(
             schemaVersion=1, serviceName=self.service, projectVersion=version, artifactType="jvm-fast-jar",
             fileName=archive, sha256=digest, inventorySha256=inventory_hash, commitSha=self.commit,
-            pipelineNumber=number, pipelineReruns=attempt, event="push", dirty=False, httpE2e="passed"),
+            pipelineNumber=number, pipelineReruns=attempt, event="tag", dirty=False, httpE2e="passed"),
             "unapproved metadata")
         require(archive_inventory(content) == inventory_hash, "archive and HTTP inventory disagree")
         files = {archive: content, checksum: sidecar, manifest: evidence}
@@ -306,8 +321,7 @@ class Publisher:
             require(approved == self.authorize(), "approval changed")
             if self.images is not None:
                 self.images.verify()
-            key = "PLUGIN_RETAIN_WRITE" if self.event == "push" else "PLUGIN_RELEASE_WRITE"
-            credential = base64.b64encode((self.owner + ":" + os.environ[key]).encode()).decode()
+            credential = base64.b64encode((self.owner + ":" + os.environ["PLUGIN_RELEASE_WRITE"]).encode()).decode()
             request(self.gitea, target + name, data=files[name], auth="Basic " + credential)
             require(request(self.gitea, target + name) == files[name], "write verification failed")
         for name, data in files.items():
@@ -315,7 +329,7 @@ class Publisher:
         require(approved == self.authorize(), "approval changed")
         if self.images is not None:
             self.images.verify()
-            self.images.report()
+            self.images.report(self, version, digest)
         print(f"AQK8_PACKAGES=PASS EVENT={self.event} PRODUCER={number}.{attempt} SHA256={digest}")
 
 
@@ -330,11 +344,10 @@ if __name__ == "__main__":
         policy = json.loads((install / "publisher.json").read_bytes())
         event = os.environ["CI_PIPELINE_EVENT"]
         require(os.environ["CI_REPO"] == policy["repository"], "wrong repository")
-        require((event == "push" and "PLUGIN_RELEASE_WRITE" not in os.environ and "PLUGIN_PROTECTION_READ" not in os.environ)
-                or (event == "tag" and "PLUGIN_RETAIN_WRITE" not in os.environ), "invalid credential boundary")
+        require(event == "tag" and "PLUGIN_RETAIN_WRITE" not in os.environ, "invalid credential boundary")
         Publisher(policy, event, int(os.environ["CI_PIPELINE_NUMBER"]),
                   int(os.environ.get("CI_PIPELINE_RERUNS") or "0"), os.environ["CI_COMMIT_SHA"],
-                  Images(policy, install / "arm64-acceptance.json")).execute()
+                  Images(policy)).execute()
     except Refused as exc:
         sys.exit(f"AQK8_PACKAGES=FAIL ({exc})")
     except Exception as exc:
