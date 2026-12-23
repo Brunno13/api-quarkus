@@ -22,6 +22,8 @@ services:
     when:
       - event: push
         branch: main
+      - event: tag
+        ref: refs/tags/v*
     environment:
       GLIBC_TUNABLES: glibc.pthread.rseq=1
     entrypoint:
@@ -36,6 +38,8 @@ steps:
     when:
       - event: [pull_request, push]
         branch: main
+      - event: tag
+        ref: refs/tags/v*
     image: eclipse-temurin:21-jdk
     pull: false
     commands:
@@ -53,6 +57,8 @@ steps:
     when:
       - event: [pull_request, push]
         branch: main
+      - event: tag
+        ref: refs/tags/v*
     image: python:3.13-bookworm
     pull: false
     commands:
@@ -69,6 +75,8 @@ steps:
     when:
       - event: push
         branch: main
+      - event: tag
+        ref: refs/tags/v*
     commands:
       - bash scripts/ci/aqk8_mongodb.sh prepare-e2e
 
@@ -78,6 +86,8 @@ steps:
     when:
       - event: push
         branch: main
+      - event: tag
+        ref: refs/tags/v*
     commands:
       - bash scripts/ci/aqk8_mongodb.sh http-e2e
 
@@ -85,8 +95,8 @@ steps:
     image: python:3.13-bookworm
     pull: false
     when:
-      - event: push
-        branch: main
+      - event: tag
+        ref: refs/tags/v*
     commands:
       - python3 -B scripts/ci/aqk9_build.py prepare
 
@@ -94,8 +104,8 @@ steps:
     image: eclipse-temurin:21-jdk
     pull: false
     when:
-      - event: push
-        branch: main
+      - event: tag
+        ref: refs/tags/v*
     commands:
       - |
         cd build/oci-source
@@ -105,30 +115,20 @@ steps:
           -Dquarkus.native.container-build=true \
           -Dquarkus.native.builder-image=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:321e89a847d419f671c2ccab0ec572262ef48858cfb72174f18d2e0bc01e1a20
 
-  # Administrative access is limited to the installed worker in this workflow.
+  # Administrative access is limited to the installed worker on protected release tags.
   # Keep checkout commands and publication credentials out of this step.
   - name: build-oci-arm64
     image: aqk-oci-worker:2.20
     pull: false
     when:
-      - event: push
-        branch: main
+      - event: tag
+        ref: refs/tags/v*
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/tmp/aqk-oci:/var/tmp/aqk-oci
       - /dev/shm/aqk-oci:/dev/shm/aqk-oci
 
-  - name: retain-candidate
-    image: aqk-release-publisher:2.20
-    pull: false
-    when:
-      - event: push
-        branch: main
-    settings:
-      retain_write:
-        from_secret: gitea_registry_token
-
-  - name: promote-release
+  - name: publish-release
     image: aqk-release-publisher:2.20
     pull: false
     when:

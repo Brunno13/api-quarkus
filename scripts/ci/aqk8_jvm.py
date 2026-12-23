@@ -20,6 +20,7 @@ DEPENDENCIES = "quarkus-app-dependencies.txt"
 GENERATED = "quarkus/generated-bytecode.jar"
 TRANSFORMED = "quarkus/transformed-bytecode.jar"
 INDEX = "quarkus/quarkus-application.dat"
+VERSION_RE = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
 
 class InvalidCandidate(Exception):
@@ -36,7 +37,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def provenance(local=False):
+def provenance(local=False, expected_version=None):
     def git(*args):
         return subprocess.check_output(["git", "-c", f"safe.directory={Path.cwd()}", *args],
                                        text=True, stderr=subprocess.DEVNULL).strip()
@@ -49,8 +50,15 @@ def provenance(local=False):
     event = os.getenv("CI_PIPELINE_EVENT")
     number = os.getenv("CI_PIPELINE_NUMBER", "")
     require(not dirty and sha == os.getenv("CI_COMMIT_SHA"), "checkout differs from CI commit")
-    require(event in ("push", "pull_request") and os.getenv("CI_COMMIT_BRANCH") == "main",
-            "unexpected CI event or target")
+    if event in ("push", "pull_request"):
+        require(os.getenv("CI_COMMIT_BRANCH") == "main", "unexpected CI event or target")
+    elif event == "tag":
+        ref = os.getenv("CI_COMMIT_REF", "")
+        require(re.fullmatch(r"refs/tags/v" + VERSION_RE, ref), "unexpected CI event or target")
+        if expected_version is not None:
+            require(ref == f"refs/tags/v{expected_version}", "tag and project version mismatch")
+    else:
+        require(False, "unexpected CI event or target")
     require(re.fullmatch("[1-9][0-9]{0,17}", number), "invalid pipeline number")
     reruns = os.getenv("CI_PIPELINE_RERUNS") or "0"
     require(re.fullmatch("0|[1-9][0-9]{0,8}", reruns), "invalid pipeline retry count")
@@ -197,8 +205,8 @@ def package(root, output, identity, source):
                 with path.open("rb") as src:
                     bundle.addfile(info, src)
         checksum = digest(archive)
-        # Keep the verified extraction for the main push only, outside the candidate.
-        extraction = output.parent / "e2e-app" if source["event"] == "push" else None
+        # Keep the verified extraction for main push and release tag E2E, outside the candidate.
+        extraction = output.parent / "e2e-app" if source["event"] in ("push", "tag") else None
         verify_archive(archive, checksum, hashes, extraction)
         manifest = dict(schemaVersion=1, serviceName=identity["serviceName"],
                         projectVersion=identity["projectVersion"], artifactType="jvm-fast-jar",
@@ -216,8 +224,8 @@ if __name__ == "__main__":
     parser.add_argument("--local", action="store_true", help="record a local, non-CI build")
     args = parser.parse_args()
     try:
-        result = package(APP, OUTPUT, json.loads(Path("template/identity.json").read_bytes()),
-                         provenance(args.local))
+        identity = json.loads(Path("template/identity.json").read_bytes())
+        result = package(APP, OUTPUT, identity, provenance(args.local, identity["projectVersion"]))
         print(f"AQK8_JVM_FILE={result['fileName']} SHA256={result['sha256']} "
               f"INVENTORY_SHA256={result['inventorySha256']}")
         print("AQK8_JVM_PACKAGE=PASS")

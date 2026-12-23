@@ -201,8 +201,8 @@ def execute(source, expected_inventory):
 
 if __name__ == "__main__":
     try:
-        # The checkout can prepare sources. Docker operations belong to the installed entrypoint.
-        check(sys.argv[1:] == ["prepare"] and jvm.provenance()["event"] == "push")
+        # The checkout can prepare sources on release tags. Docker operations belong to the installed entrypoint.
+        check(sys.argv[1:] == ["prepare"] and jvm.provenance()["event"] == "tag")
         prepare()
     except Exception as exc:
         sys.exit(f"AQK9_OCI=FAIL ({type(exc).__name__})")

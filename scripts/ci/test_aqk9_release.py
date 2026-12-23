@@ -1,4 +1,4 @@
-"""Offline joint retention, promotion and OCI transport tests. No real daemon or credentials."""
+"""Offline direct tag release and OCI transport tests. No real daemon or credentials."""
 import base64
 from contextlib import chdir, nullcontext, redirect_stdout
 from importlib import import_module
@@ -16,9 +16,7 @@ import aqk9_release as combined
 from aqk9_registry import Registry
 import test_aqk8_release as legacy
 
-POLICY = {**legacy.POLICY, "image": "catalog", "lastStableVersion": "0.9.0"}
-CANDIDATE = f"{legacy.SHA}.42.1"
-ACCEPT = Path("acceptance.json")
+POLICY = {**legacy.POLICY, "image": "catalog"}
 encode = legacy.encode
 
 
@@ -30,7 +28,7 @@ def fixture(variant, payload):
     root = Path("build/oci") / variant
     blobs = root / "blobs/sha256"
     blobs.mkdir(parents=True)
-    meta = oci.labels(variant, POLICY["image"], "demo", legacy.VERSION, legacy.SHA, 42, 1, payload)
+    meta = oci.labels(variant, POLICY["image"], "demo", legacy.VERSION, legacy.SHA, 43, 0, payload)
     layer = b"fixture layer " + variant.encode()
     config = encode(dict(architecture="arm64", os="linux", config=dict(User=oci.USERS[variant], Labels=meta),
                          rootfs=dict(type="layers", diff_ids=[oci.digest(layer)])))
@@ -51,12 +49,13 @@ class Joint(unittest.TestCase):
         f.store.clear()
         f.identity["imageName"] = POLICY["image"]
         self.oci = {}
+        self.oci_tags = {"jvm": ["0.9.0"], "native": ["0.9.0"]}
+        self.oci_name_unknown = False
         self.uploads = []
         self.stop_at = self.redirect = self.corrupt = None
         self.step = dict(id=6, name="build-oci-arm64", state="success", started=f.now - 295, finished=f.now - 200)
-        f.build["children"].append(self.step)
-        f.build["children"][4].update(started=f.now - 180, finished=f.now - 120)
-        self.logs = {5: [], 6: []}
+        f.build["children"].insert(4, self.step)
+        self.logs = {6: []}
         self.layouts = {}
         for variant, payload in [("jvm", f.inventory), ("native", "2" * 64)]:
             image = self.layouts[variant] = fixture(variant, payload)
@@ -64,17 +63,6 @@ class Joint(unittest.TestCase):
             self.line(6, "AQK9_PASS=" + variant)
             self.line(6, f"AQK9_OCI=PASS VARIANT={variant} MANIFEST={image.digest} "
                          f"CONFIG={image.image_id} PAYLOAD={payload}")
-            self.line(5, f"AQK9_RETAINED={variant} MANIFEST={image.digest}")
-        self.acceptance = dict(repository="org/demo", image="catalog", version=legacy.VERSION,
-                               candidate=CANDIDATE, platform="linux/arm64", hardware="physical",
-                               manifests={k: v.digest for k, v in self.layouts.items()},
-                               acceptedBy="maintainer", acceptedAt=f.now - 85)
-        ACCEPT.write_bytes(encode(self.acceptance))
-        folder = Path("build/artifacts")
-        folder.mkdir()
-        for name, data in f.files.items():
-            (folder / name).write_bytes(encode(f.meta) if name.endswith(".json") else data)
-        Path("build/e2e-result.json").write_bytes(f.evidence)
         self.enterContext(patch.object(release, "request", side_effect=self.request))
         self.enterContext(patch.object(Registry, "exchange", autospec=True, side_effect=self.exchange))
 
@@ -83,7 +71,7 @@ class Joint(unittest.TestCase):
 
     def request(self, origin, path, **kwargs):
         for i in self.logs:
-            if path == f"/api/repos/8/logs/42/{i}":
+            if path == f"/api/repos/8/logs/43/{i}":
                 self.assertEqual(origin, POLICY["woodpecker"])
                 return encode(self.logs[i])
         return self.f.request(origin, path, **kwargs)
@@ -96,6 +84,11 @@ class Joint(unittest.TestCase):
             return 200, {}, encode(dict(token="write" if write else "read"))
         self.assertTrue(path.startswith(registry.root))
         self.assertEqual(headers["Authorization"], "Bearer " + ("read" if method in ("GET", "HEAD") else "write"))
+        if method == "GET" and path.endswith("/tags/list?n=1000"):
+            if self.oci_name_unknown:
+                return 404, {}, encode(dict(errors=[dict(code="NAME_UNKNOWN")]))
+            variant = registry.name.rsplit("-", 1)[1]
+            return 200, {}, encode(dict(name=f"{registry.owner}/{registry.name}", tags=self.oci_tags[variant]))
         if method in ("GET", "HEAD"):
             if path not in self.oci:
                 return 404, {}, encode(dict(errors=[dict(code="MANIFEST_UNKNOWN")]))
@@ -113,32 +106,48 @@ class Joint(unittest.TestCase):
         else:
             self.assertEqual(headers["Content-Type"], oci.MANIFEST)
             self.oci[registry.root + "manifests/" + oci.digest(body)] = body
+            variant = registry.name.rsplit("-", 1)[1]
+            tag = path.rsplit("/", 1)[1]
+            if tag not in self.oci_tags[variant]:
+                self.oci_tags[variant].append(tag)
         self.assertNotIn(path, self.oci)
         self.uploads.append(path)
         self.oci[path] = b"drift" if self.corrupt == path else body
         return 201, {}, b""
 
-    def execute(self, event="push", policy=POLICY):
-        push = event == "push"
-        f = self.f
-        f.producer["status"] = f.build["state"] = f.build["children"][4]["state"] = "running" if push else "success"
-        publisher = release.Publisher(policy, event, 42 if push else 43, 1 if push else 0,
-                                      legacy.SHA, combined.Images(policy, ACCEPT))
+    def execute(self, policy=POLICY):
+        publisher = release.Publisher(policy, "tag", 43, 0, legacy.SHA, combined.Images(policy))
         publisher.execute()
 
     def path(self, variant, tag=legacy.VERSION):
         return f"/v2/org/catalog-{variant}/manifests/{tag}"
 
-    def test_both_variants_and_jvm_package_reuse_exact_bytes(self):
+    def test_both_variants_and_jvm_package_publish_with_portainer_output(self):
+        lines = []
+        with patch("builtins.print", side_effect=lambda *args, **kwargs: lines.append(" ".join(map(str, args)))):
+            self.execute()
+        text = "\n".join(lines)
+        native_digest = self.layouts["native"].digest
+        jvm_digest = self.layouts["jvm"].digest
+        self.assertIn(f"image: forge.invalid/org/catalog-native@{native_digest}", text)
+        self.assertIn(f"# JVM alternative: image: forge.invalid/org/catalog-jvm@{jvm_digest}", text)
+        self.assertIn(f"# Generic JVM SHA256: {self.f.meta['sha256']}", text)
+        self.assertIn(f"AQK9_PUBLISHED=jvm MANIFEST={jvm_digest}", text)
+        self.assertIn(f"AQK9_PUBLISHED=native MANIFEST={native_digest}", text)
+        self.assertIn(f"AQK8_PACKAGES=PASS EVENT=tag PRODUCER=43.0 SHA256={self.f.meta['sha256']}", text)
+        # Idempotent rerun succeeds without duplicate uploads.
         self.execute()
-        Path("build").rename("unavailable")
-        self.execute("tag")
-        self.execute("tag")
         for v, layout in self.layouts.items():
-            for tag in (CANDIDATE, legacy.VERSION, layout.digest):
+            for tag in (legacy.VERSION, layout.digest):
                 self.assertEqual(self.oci[self.path(v, tag)], layout.manifest)
-        self.assertEqual(len(self.uploads), 8)
-        self.assertEqual(len(self.f.writes), 6)
+        self.assertEqual(len(self.uploads), 6)
+        self.assertEqual(len(self.f.writes), 3)
+
+    def test_first_release_handles_unknown_oci_repository(self):
+        self.oci_name_unknown = True
+        self.execute()
+        self.assertEqual(len(self.uploads), 6)
+        self.assertEqual(len(self.f.writes), 3)
 
     def test_failed_variant_rejected_then_restored(self):
         for variant in oci.USERS:
@@ -157,55 +166,49 @@ class Joint(unittest.TestCase):
                 self.assertFalse(self.uploads or self.f.writes)
                 blob.write_bytes(original)
         self.execute()
-        self.execute("tag")
+        self.assertEqual(len(self.uploads), 6)
 
     def test_refuse_conflicts_before_any_write(self):
-        self.execute()
-        before = (self.uploads.copy(), self.f.writes.copy())
         for v in oci.USERS:
             self.oci[self.path(v)] = b"conflict"
             with self.assertRaises(release.Refused):
-                self.execute("tag")
+                self.execute()
             del self.oci[self.path(v)]
         self.f.store[legacy.FINAL + legacy.FILE] = b"conflict"
         with self.assertRaises(release.Refused):
-            self.execute("tag")
-        self.assertEqual(before, (self.uploads, self.f.writes))
+            self.execute()
+        self.assertFalse(self.uploads or self.f.writes)
 
     def test_resume_partial_without_overwrite(self):
-        self.execute()
         self.stop_at = self.path("native")
-        with self.assertRaises(TimeoutError):
-            self.execute("tag")
+        with patch("time.sleep"), self.assertRaises(TimeoutError):
+            self.execute()
         self.assertIn(self.path("jvm"), self.oci)
         self.assertNotIn(self.path("native"), self.oci)
-        self.assertEqual(len(self.f.writes), 3)
+        self.assertFalse(self.f.writes)
         self.stop_at = None
-        self.execute("tag")
+        self.execute()
         self.assertEqual(self.uploads.count(self.path("jvm")), 1)
         self.assertEqual(self.uploads.count(self.path("native")), 1)
+        self.assertEqual(len(self.f.writes), 3)
 
-    def test_missing_wrong_or_stale_physical_approval_and_reserved_version(self):
-        self.execute()
-        ACCEPT.unlink()
-        with self.assertRaises(release.Refused):
-            self.execute("tag")
-        for key, value in [("hardware", "qemu"), ("acceptedBy", "other"), ("acceptedAt", self.f.now),
-                           ("acceptedAt", 1), ("candidate", legacy.SHA + ".42.0"), ("version", "0.9.0"),
-                           ("manifests", {"jvm": "wrong"}), ("image", "other")]:
-            ACCEPT.write_bytes(encode({**self.acceptance, key: value}))
-            with self.subTest(key=key), self.assertRaises(release.Refused):
-                self.execute("tag")
-        ACCEPT.write_bytes(encode(self.acceptance))
-        with self.assertRaises(release.Refused):
-            self.execute("tag", {**POLICY, "lastStableVersion": legacy.VERSION})
-        self.assertEqual(len(self.uploads), 6)
+    def test_dynamic_version_floor_rejects_downgrade_in_git_or_oci(self):
+        self.f.tags.append(dict(name="v1.1.0"))
+        with self.assertRaisesRegex(release.Refused, "downgraded or reserved"):
+            self.execute()
+        self.f.tags.pop()
+        for variant in oci.USERS:
+            self.oci_tags[variant].append("1.2.0")
+            with self.subTest(variant=variant), self.assertRaisesRegex(release.Refused, "downgraded or reserved"):
+                self.execute()
+            self.oci_tags[variant].pop()
+        self.assertFalse(self.uploads or self.f.writes)
 
     def test_proof_and_identity_must_match(self):
         for obj, key, value in [(self.step, "state", "failure"), (self.step, "started", 1),
                                 (self.f.identity, "imageName", "other"), (self.logs[6][1], "type", 2),
-                                (self.logs[6][0], "data", self.logs[6][3]["data"]),
-                                (self.logs[6][2], "step_id", 2)]:
+                                (self.logs[6][0], "data", self.logs[6][2]["data"]),
+                                (self.logs[6][1], "step_id", 2)]:
             with patch.dict(obj, {key: value}), self.assertRaises(release.Refused):
                 self.execute()
         self.logs[6].append(self.logs[6][2])
@@ -213,21 +216,11 @@ class Joint(unittest.TestCase):
             self.execute()
         self.assertFalse(self.uploads or self.f.writes)
 
-    def test_readback_drift_and_retained_proof(self):
-        self.corrupt = self.path("jvm", CANDIDATE)
+    def test_readback_drift_fails_before_generic_upload(self):
+        self.corrupt = self.path("jvm")
         with self.assertRaises(ValueError):
             self.execute()
         self.assertFalse(self.f.writes)
-        self.oci[self.corrupt] = self.layouts["jvm"].manifest
-        self.execute()
-        proof = self.logs[5].pop()
-        with self.assertRaises(release.Refused):
-            self.execute("tag")
-        self.logs[5].append(proof)
-        self.oci[self.path("native", CANDIDATE)] = self.layouts["jvm"].manifest
-        with self.assertRaises(release.Refused):
-            self.execute("tag")
-        self.assertNotIn(self.path("jvm"), self.oci)
 
     def test_cross_origin_or_wrong_upload_session_refused(self):
         for bad in ("https://wrong.invalid/upload", "/v2/org/other/blobs/uploads/id",
@@ -289,7 +282,7 @@ class Contracts(unittest.TestCase):
     def test_worker_failure_blocks_the_summary_until_restored(self):
         summary = import_module("aqk5-quality-summary")
         identity = dict(imageName="catalog", serviceName="demo", projectVersion=legacy.VERSION)
-        source = dict(commitSha=legacy.SHA, pipelineNumber=42, pipelineReruns=1)
+        source = dict(commitSha=legacy.SHA, pipelineNumber=43, pipelineReruns=0)
         for variant in oci.USERS:
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
                 image = fixture(variant, "2" * 64)
@@ -359,31 +352,89 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Registry(origin, "org", "demo-jvm", "fixture")
 
+    def test_registry_tags_handles_empty_null_and_rejects_bad_link(self):
+        client = Registry(POLICY["gitea"], "org", "demo-jvm")
+        with patch.object(client, "call", return_value=(404, {}, encode(dict(errors=[dict(code="NAME_UNKNOWN")])))):
+            self.assertEqual(client.tags(), [])
+        with patch.object(client, "call", return_value=(200, {}, encode(dict(name="org/demo-jvm", tags=None)))):
+            self.assertEqual(client.tags(), [])
+        with patch.object(client, "call", return_value=(
+                200, {"Link": '<https://evil.invalid/v2/org/demo-jvm/tags/list?last=1>; rel="next"'},
+                encode(dict(name="org/demo-jvm", tags=["1.0.0"])))), self.assertRaises(ValueError):
+            client.tags()
+
+    def test_registry_transient_retry_and_blob_session_restart(self):
+        client = Registry(POLICY["gitea"], "org", "demo-jvm", "fixture")
+        raw = b"blob-data"
+        item = dict(digest=oci.digest(raw), size=len(raw))
+        layout = type("L", (), {"blob": lambda self, i: raw})()
+        with patch.object(client, "token", return_value="tok"), patch("time.sleep") as sleep, \
+                patch.object(client, "exchange", side_effect=[
+                    TimeoutError(),
+                    (503, {}, b""),
+                    (200, {}, b""),
+                ]) as exchange:
+            self.assertEqual(client.call("HEAD", "blobs/" + item["digest"])[0], 200)
+            self.assertEqual(exchange.call_count, 3)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+        with patch.object(client, "token", return_value="tok"), patch("time.sleep"), \
+                patch.object(client, "exchange", side_effect=[
+                    (404, {}, b""),
+                    (202, {"Location": "/v2/org/demo-jvm/blobs/uploads/s1"}, b""),
+                    TimeoutError(),
+                    (404, {}, b""),
+                    (202, {"Location": "/v2/org/demo-jvm/blobs/uploads/s2"}, b""),
+                    (201, {}, b""),
+                    (200, {}, raw),
+                ]) as exchange:
+            client.ensure_blob(item, layout, lambda: None)
+            self.assertEqual(exchange.call_count, 7)
+            self.assertIn("s2?digest=", exchange.call_args_list[5].args[1])
+        with patch.object(client, "token", return_value="tok"), patch("time.sleep") as sleep, \
+                patch.object(client, "exchange", return_value=(403, {}, b"")) as exchange:
+            self.assertEqual(client.call("GET", "manifests/1.0.0")[0], 403)
+            self.assertEqual(exchange.call_count, 1)
+            sleep.assert_not_called()
+
     def test_workflow(self):
         workflow = Path(".woodpecker/build-jvm.yml").read_text()
+        service_block = workflow.split("services:\n", 1)[1].split("\nsteps:", 1)[0]
+        self.assertIn("event: push\n        branch: main", service_block)
+        self.assertIn("event: tag\n        ref: refs/tags/v*", service_block)
+        self.assertNotIn("pull_request", service_block)
         steps = {s.splitlines()[0]: s for s in workflow.split("\n  - name: ")[1:]}
-        for step in ("prepare-oci-workspace", "prepare-native-sources", "build-oci-arm64"):
+        self.assertNotIn("retain-candidate", steps)
+        for step in ("build-fast-jar", "verify-and-package"):
+            self.assertIn("event: [pull_request, push]\n        branch: main", steps[step])
+            self.assertIn("event: tag\n        ref: refs/tags/v*", steps[step])
+        for step in ("prepare-http-e2e", "http-e2e-prod"):
             self.assertIn("event: push\n        branch: main", steps[step])
+            self.assertIn("event: tag\n        ref: refs/tags/v*", steps[step])
+            self.assertNotIn("pull_request", steps[step])
+        for step in ("prepare-oci-workspace", "prepare-native-sources", "build-oci-arm64", "publish-release"):
+            self.assertIn("event: tag\n        ref: refs/tags/v*", steps[step])
+            self.assertNotIn("event: push", steps[step])
+            self.assertNotIn("pull_request", steps[step])
+        for step in ("prepare-oci-workspace", "prepare-native-sources", "build-oci-arm64"):
             self.assertNotIn("from_secret", steps[step])
-            self.assertNotIn("event: tag", steps[step])
         self.assertIn(worker.MANDREL, steps["prepare-native-sources"])
         self.assertEqual(steps["build-oci-arm64"].strip(), """build-oci-arm64
     image: aqk-oci-worker:2.20
     pull: false
     when:
-      - event: push
-        branch: main
+      - event: tag
+        ref: refs/tags/v*
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/tmp/aqk-oci:/var/tmp/aqk-oci
       - /dev/shm/aqk-oci:/dev/shm/aqk-oci""")
         self.assertEqual(workflow.count("volumes:"), 1)
         self.assertEqual(workflow.count("docker.sock"), 2)
-        self.assertIn("when:\n      - event: push\n        branch: main\n    settings:", steps["retain-candidate"])
-        self.assertIn("when:\n      - event: tag\n        ref: refs/tags/v*\n    settings:", steps["promote-release"])
-        self.assertEqual([k for k, v in steps.items() if "from_secret:" in v],
-                         ["retain-candidate", "promote-release"])
-        self.assertLess(workflow.index("name: build-oci-arm64"), workflow.index("name: retain-candidate"))
+        self.assertEqual([k for k, v in steps.items() if "from_secret:" in v], ["publish-release"])
+        self.assertNotIn("retain_write", steps["publish-release"])
+        self.assertIn("release_write:", steps["publish-release"])
+        self.assertIn("protection_read:", steps["publish-release"])
+        self.assertLess(workflow.index("name: build-oci-arm64"), workflow.index("name: publish-release"))
         self.assertEqual(len(list(Path(".woodpecker").glob("*.yml"))), 10)
 
 

@@ -12,40 +12,58 @@ import aqk9_worker as worker
 SHA = "a" * 40
 POLICY = dict(repository="org/demo", repoId=8, image="demo", service="demo", gitea="https://forge.invalid",
               woodpecker="https://ci.invalid", tagCreators=["maintainer"])
-ENV = dict(CI_REPO="org/demo", CI_PIPELINE_EVENT="push", CI_COMMIT_BRANCH="main", CI_COMMIT_REF="refs/heads/main",
-           CI_PIPELINE_NUMBER="42", CI_PIPELINE_RERUNS="1", CI_COMMIT_SHA=SHA)
+ENV = dict(CI_REPO="org/demo", CI_PIPELINE_EVENT="tag", CI_COMMIT_REF="refs/tags/v1.0.0",
+           CI_PIPELINE_NUMBER="43", CI_PIPELINE_RERUNS="0", CI_COMMIT_SHA=SHA)
 
 
 class WorkerTest(unittest.TestCase):
     def test_reject_context_or_credentials(self):
         worker.invocation(POLICY, ENV)
-        for key, value in [("CI_PIPELINE_EVENT", "pull_request"), ("CI_COMMIT_BRANCH", "feature"),
-                           ("CI_COMMIT_REF", "refs/tags/v1.2.3"), ("CI_COMMIT_SHA", "bad"),
-                           ("CI_PIPELINE_NUMBER", "-1"), ("CI_PIPELINE_RERUNS", "01"),
+        for key, value in [("CI_PIPELINE_EVENT", "pull_request"), ("CI_PIPELINE_EVENT", "push"),
+                           ("CI_COMMIT_REF", "refs/heads/main"), ("CI_COMMIT_REF", "refs/tags/v1.0.0-SNAPSHOT"),
+                           ("CI_COMMIT_SHA", "bad"), ("CI_PIPELINE_NUMBER", "-1"), ("CI_PIPELINE_RERUNS", "01"),
                            ("CI_REPO", "org/other"), ("PLUGIN_RETAIN_WRITE", "fixture"),
-                           ("PLUGIN_RELEASE_WRITE", "fixture"), ("PLUGIN_COMMAND", "fixture"),
-                           ("DOCKER_AUTH_CONFIG", "fixture")]:
-            with self.subTest(key=key), self.assertRaises(release.Refused):
+                           ("PLUGIN_RELEASE_WRITE", "fixture"), ("PLUGIN_PROTECTION_READ", "fixture"),
+                           ("PLUGIN_COMMAND", "fixture"), ("DOCKER_AUTH_CONFIG", "fixture")]:
+            with self.subTest(key=key, value=value), self.assertRaises(release.Refused):
                 worker.invocation(POLICY, {**ENV, key: value})
 
     def test_active_attempt_checked_against_ci(self):
         pub = worker.invocation(POLICY, ENV)
         pub.identity = Mock(return_value="1.0.0")
         pub.proof = Mock(return_value=("file", "inventory", "evidence"))
+        pub.producer = Mock(return_value=dict(number=42))
+        pub.check_version_floor = Mock()
+        pub.forge = Mock(return_value=dict(name="v1.0.0", commit=dict(sha=SHA)))
         job = dict(name="build-oci-arm64", state="running")
         tasks = [job, dict(name="prepare-oci-workspace", state="success"),
                  dict(name="prepare-native-sources", state="success")]
-        run = dict(event="push", status="running", branch="main", ref="refs/heads/main", commit=SHA,
-                   number=42, rerun_count=1, workflows=[dict(name="build-jvm", state="running", children=tasks)])
+        run = dict(event="tag", status="running", ref="refs/tags/v1.0.0", sender="maintainer",
+                   commit=SHA, number=43, rerun_count=0,
+                   workflows=[dict(name="build-jvm", state="running", children=tasks)])
         pub.woodpecker = Mock(return_value=run)
         self.assertEqual(worker.authorize(pub), ("1.0.0", "inventory", "evidence"))
-        pub.woodpecker.assert_called_once_with("/pipelines/42")
-        for obj, field, value in [(job, "state", "pending"), (run, "number", 41), (run, "rerun_count", 0),
-                                  (run, "commit", "b" * 40), (run, "event", "pull_request"),
-                                  (run, "branch", "other"), (run, "ref", "refs/heads/other"),
+        pub.woodpecker.assert_called_once_with("/pipelines/43")
+        pub.forge.assert_called_once_with("/tags/v1.0.0")
+        pub.producer.assert_called_once_with(run)
+        pub.check_version_floor.assert_called_once_with("1.0.0")
+        for obj, field, value in [(job, "state", "pending"), (run, "number", 41), (run, "rerun_count", 1),
+                                  (run, "commit", "b" * 40), (run, "event", "push"),
+                                  (run, "ref", "refs/tags/v1.0.1"), (run, "sender", "other"),
                                   (run, "status", "success")]:
             with patch.dict(obj, {field: value}), self.assertRaises(release.Refused):
                 worker.authorize(pub)
+        pub.forge.return_value = dict(name="v1.0.0", commit=dict(sha="b" * 40))
+        with self.assertRaises(release.Refused):
+            worker.authorize(pub)
+        pub.forge.return_value = dict(name="v1.0.0", commit=dict(sha=SHA))
+        pub.producer.side_effect = release.Refused("producer missing")
+        with self.assertRaises(release.Refused):
+            worker.authorize(pub)
+        pub.producer.side_effect = None
+        pub.check_version_floor.side_effect = release.Refused("downgraded or reserved stable version")
+        with self.assertRaisesRegex(release.Refused, "downgraded or reserved"):
+            worker.authorize(pub)
 
     def test_stage_uses_installed_helpers_and_rejects_drift(self):
         with tempfile.TemporaryDirectory() as folder:
