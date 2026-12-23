@@ -153,6 +153,11 @@ class GetSessionUseCaseTest {
 
         override fun findById(id: UUID): AuthSession? = sessions[id]
 
+        override fun findActiveByUserId(
+            userId: UUID,
+            now: Instant,
+        ): List<AuthSession> = throw AssertionError("Unexpected findActiveByUserId")
+
         override fun findByTokenHash(tokenHash: String): AuthSession? =
             sessions.values.firstOrNull {
                 it.currentTokenHash == tokenHash || tokenHash in it.usedTokenHashes
@@ -164,12 +169,20 @@ class GetSessionUseCaseTest {
             newTokenHash: String,
             now: Instant,
             idleExpiresAt: Instant,
+            userAgent: String?,
+            ipAddress: String?,
         ): AuthSession? = throw AssertionError("Unexpected rotation")
 
         override fun revokeIfActive(
             sessionId: UUID,
             now: Instant,
         ): Boolean = throw AssertionError("Unexpected revocation")
+
+        override fun revokeActiveByUserId(
+            userId: UUID,
+            excludeSessionId: UUID?,
+            now: Instant,
+        ): Long = throw AssertionError("Unexpected bulk revocation")
     }
 
     private class TestClock(

@@ -186,4 +186,30 @@ class MongoUserCredentialRepositoryIntegrationTest {
             )
         }
     }
+
+    @Test
+    fun `updates existing password hash and returns false for unknown user`() {
+        val userId = UUID.randomUUID()
+        val oldHash = passwordHasher.hash("Old-Integration-Password-2026!")
+        val newHash = passwordHasher.hash("New-Integration-Password-2026!")
+        val collection =
+            mongoClient
+                .getDatabase(databaseName)
+                .getCollection("user_credentials")
+
+        try {
+            assertFalse(repository.updatePasswordHash(userId, newHash))
+
+            repository.create(UserCredential(userId, oldHash))
+            assertTrue(repository.updatePasswordHash(userId, newHash))
+
+            val stored = repository.findByUserId(userId)
+            assertNotNull(stored)
+            assertEquals(newHash, stored?.passwordHash)
+            assertTrue(passwordHasher.verify("New-Integration-Password-2026!", newHash))
+            assertFalse(passwordHasher.verify("Old-Integration-Password-2026!", newHash))
+        } finally {
+            collection.deleteOne(Filters.eq("_id", userId.toString()))
+        }
+    }
 }

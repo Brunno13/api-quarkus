@@ -13,6 +13,12 @@ interface AuthSessionRepository {
 
     fun findById(id: UUID): AuthSession?
 
+    /** Finds active (non-revoked, non-expired at [now]) sessions owned by [userId], newest activity first. */
+    fun findActiveByUserId(
+        userId: UUID,
+        now: Instant,
+    ): List<AuthSession>
+
     /** Finds the session whose current or already used hash matches [tokenHash]. */
     fun findByTokenHash(tokenHash: String): AuthSession?
 
@@ -30,6 +36,8 @@ interface AuthSessionRepository {
         newTokenHash: String,
         now: Instant,
         idleExpiresAt: Instant,
+        userAgent: String? = null,
+        ipAddress: String? = null,
     ): AuthSession?
 
     /** Atomically revokes an active session. Returns true when this call revoked it. */
@@ -37,4 +45,14 @@ interface AuthSessionRepository {
         sessionId: UUID,
         now: Instant,
     ): Boolean
+
+    /**
+     * Revokes active sessions owned by [userId], optionally preserving [excludeSessionId].
+     * Returns the number of sessions transitioned to REVOKED.
+     */
+    fun revokeActiveByUserId(
+        userId: UUID,
+        excludeSessionId: UUID?,
+        now: Instant,
+    ): Long
 }

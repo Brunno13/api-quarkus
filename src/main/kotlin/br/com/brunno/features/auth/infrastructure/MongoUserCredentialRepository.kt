@@ -4,6 +4,9 @@ import br.com.brunno.features.auth.domain.UserCredential
 import br.com.brunno.features.auth.domain.UserCredentialAlreadyExistsException
 import br.com.brunno.features.auth.domain.UserCredentialRepository
 import com.mongodb.MongoException
+import com.mongodb.WriteConcern
+import com.mongodb.client.model.Filters
+import com.mongodb.client.model.Updates
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.mongodb.panache.kotlin.PanacheMongoRepositoryBase
 import jakarta.enterprise.context.ApplicationScoped
@@ -42,5 +45,22 @@ class MongoUserCredentialRepository :
         }
 
         return MongoUserCredentialMapper.toDomain(document)
+    }
+
+    override fun updatePasswordHash(
+        userId: UUID,
+        newPasswordHash: String,
+    ): Boolean {
+        require(newPasswordHash.isNotBlank()) {
+            "Password hash must not be blank"
+        }
+        val result =
+            mongoCollection()
+                .withWriteConcern(WriteConcern.JOURNALED)
+                .updateOne(
+                    Filters.eq("_id", userId.toString()),
+                    Updates.set("passwordHash", newPasswordHash),
+                )
+        return result.matchedCount == 1L
     }
 }

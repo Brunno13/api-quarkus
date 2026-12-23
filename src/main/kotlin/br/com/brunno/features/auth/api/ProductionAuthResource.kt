@@ -93,21 +93,14 @@ class ProductionAuthResource(
     ): PersistedLoginResponse {
         if (request == null) throw BadRequestException()
 
-        // Quarkus uses the direct network peer unless the deployment explicitly
-        // enables and restricts reverse-proxy forwarding. Never parse request
-        // headers (Forwarded/X-Forwarded-For) in this resource.
-        val verifiedIp =
-            httpRequest
-                .remoteAddress()
-                ?.hostAddress()
-                ?.takeIf { it.isNotBlank() && it.length <= 64 }
-                ?: throw IllegalStateException("Login client address is unavailable")
+        val verifiedIp = AuthApiErrors.verifiedClientIp(httpRequest)
+        val userAgent = httpRequest.getHeader("User-Agent")
 
         // Reserve before BCrypt and before signing a token. A failed store or
         // missing peer address must not fall back to an unprotected login.
         admissionService.reserve(request.email, verifiedIp)
         return PersistedLoginResponse.from(
-            loginUseCase.execute(request.email, request.password),
+            loginUseCase.execute(request.email, request.password, userAgent, verifiedIp),
         )
     }
 

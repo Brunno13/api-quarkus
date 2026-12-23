@@ -33,14 +33,18 @@ class RefreshSessionUseCase(
     private val sessionPolicy: SessionPolicy,
     private val clock: Clock,
 ) {
-    fun execute(rawToken: String): AuthenticatedSession {
+    fun execute(
+        rawToken: String,
+        userAgent: String? = null,
+        ipAddress: String? = null,
+    ): AuthenticatedSession {
         val presentedHash = refreshTokenGenerator.hash(rawToken)
         val session = requireActiveSession(presentedHash)
 
         // Resolve the user before consuming the token: a deleted account must
         // not burn the session rotation.
         val user = users.findById(session.userId) ?: throw InvalidSessionException()
-        return rotateSession(session, presentedHash, user)
+        return rotateSession(session, presentedHash, user, userAgent, ipAddress)
     }
 
     // Unknown, revoked or expired tokens fail identically. A presented,
@@ -74,6 +78,8 @@ class RefreshSessionUseCase(
         session: AuthSession,
         presentedHash: String,
         user: User,
+        userAgent: String?,
+        ipAddress: String?,
     ): AuthenticatedSession {
         val now = clock.instant()
         val issued = refreshTokenGenerator.generate()
@@ -84,6 +90,8 @@ class RefreshSessionUseCase(
                 newTokenHash = issued.tokenHash,
                 now = now,
                 idleExpiresAt = now.plusSeconds(sessionPolicy.idleTtlSeconds),
+                userAgent = userAgent,
+                ipAddress = ipAddress,
             )
                 ?: rejectMiss(session, presentedHash)
 
