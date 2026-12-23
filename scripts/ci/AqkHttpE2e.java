@@ -51,6 +51,7 @@ class AqkHttpE2e {
     final String wrong = randomValue();
     final List<String> issuedTokens = new java.util.ArrayList<>();
     final List<String> issuedRefreshTokens = new java.util.ArrayList<>();
+    final List<String> temporaryPasswords = new java.util.ArrayList<>();
 
     AqkHttpE2e() throws Exception {
         var rsa = KeyPairGenerator.getInstance("RSA");
@@ -321,6 +322,12 @@ class AqkHttpE2e {
         check(json(response, code).equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
     }
 
+    static void resetDisposableLimiter(MongoDatabase db, String prefix) {
+        if ("AQK8".equals(prefix)) {
+            db.getCollection("login_rate_limit_windows").deleteMany(new Document());
+        }
+    }
+
     // Compare both wire deadlines with the actual BSON dates, including milliseconds.
     static void verifyDeadlines(MongoDatabase db, String sessionId, JsonNode body) {
         var stored = db.getCollection("auth_sessions").find(new Document("_id", sessionId)).first();
@@ -435,7 +442,12 @@ class AqkHttpE2e {
         errorBody(request("/auth/refresh", "{}", null), 400, "Bad Request", "Invalid refresh request");
 
         // AQK-13: active sessions management and authenticated password change.
+        // The standalone AQK8 run uses identity maxAttempts=2 to verify 429 in
+        // exercise() and already asserted persisted counters before entering
+        // sessionLifecycle(). Reset only the disposable limiter collection here
+        // so each management/password phase stays within its own 2-attempt budget.
         phase = "session-management";
+        resetDisposableLimiter(db, prefix);
         String firstJwt = authenticate(sessionAccount, signer);
         String secondJwt = authenticate(sessionAccount, signer);
         String secondSid = json(request("/auth/session", null, secondJwt), 200).required("sessionId").textValue();
@@ -448,21 +460,44 @@ class AqkHttpE2e {
         check(json(sendMethod("GET", "/auth/sessions", null, firstJwt), 200).required("sessions").size() == 1);
 
         phase = "password-change";
+        resetDisposableLimiter(db, prefix);
+        // Attempt 1/2: open an extra session to confirm revocation after password change.
         String extraJwt = authenticate(sessionAccount, signer);
         String extraRefresh = issuedRefreshTokens.getLast();
         String newPassword = "New-Session-Password-" + java.util.UUID.randomUUID();
+        temporaryPasswords.add(newPassword);
+        // Policy violations must fail with 400 without consuming the shared rate-limit quota.
+        String weakPayload = JSON.writeValueAsString(Map.of(
+                "currentPassword", sessionAccount.password(), "newPassword", "short"));
+        errorBody(sendMethod("PUT", "/auth/password", weakPayload, firstJwt),
+                400, "Bad Request", "Invalid password");
+        // Attempt 2/2: wrong current password consumes the second slot.
         String badCurrentPayload = JSON.writeValueAsString(Map.of(
                 "currentPassword", wrong, "newPassword", newPassword));
         errorBody(sendMethod("PUT", "/auth/password", badCurrentPayload, firstJwt),
                 401, "Unauthorized", "Invalid credentials");
         String changePayload = JSON.writeValueAsString(Map.of(
                 "currentPassword", sessionAccount.password(), "newPassword", newPassword));
+        if ("AQK8".equals(prefix)) {
+            // Confirm the shared limiter blocks the 3rd attempt with 429 + Retry-After.
+            var limited = sendMethod("PUT", "/auth/password", changePayload, firstJwt);
+            errorBody(limited, 429, "Too Many Requests", "Too many login attempts");
+            var retry = limited.headers().allValues("Retry-After");
+            check(retry.size() == 1 && retry.getFirst().matches("[1-9][0-9]{0,2}")
+                    && Integer.parseInt(retry.getFirst()) <= 300);
+        }
+        resetDisposableLimiter(db, prefix);
+        // Attempt 1/2 in the new budget: update password and revoke other active sessions.
         check(sendMethod("PUT", "/auth/password", changePayload, firstJwt).statusCode() == 204);
         errorBody(request("/auth/session", null, extraJwt), 404, "Not Found", "Session not found");
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", extraRefresh)), null),
                 401, "Unauthorized", "Invalid refresh token");
         check(request("/auth/session", null, firstJwt).statusCode() == 200);
-        login(sessionAccount.email(), newPassword, 200);
+        // Reset before the new-password login + restore pair so they run cleanly as 1/2 and 2/2.
+        resetDisposableLimiter(db, prefix);
+        Account updatedAccount = new Account(sessionAccount.role(), sessionAccount.id(),
+                sessionAccount.email(), newPassword);
+        verifyLogin(updatedAccount, signer, login(updatedAccount.email(), updatedAccount.password(), 200));
         String restorePayload = JSON.writeValueAsString(Map.of(
                 "currentPassword", newPassword, "newPassword", sessionAccount.password()));
         check(sendMethod("PUT", "/auth/password", restorePayload, firstJwt).statusCode() == 204);
@@ -542,10 +577,11 @@ class AqkHttpE2e {
         check(!log.isBlank());
         for (String jwt : issuedTokens) check(!log.contains(jwt));
         for (String refresh : issuedRefreshTokens) check(!log.contains(refresh));
+        for (String password : temporaryPasswords) check(!log.contains(password));
         for (String forbidden : List.of(admin.password(), user.password(), sessionAccount.password(), wrong,
                 admin.email(), user.email(), sessionAccount.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
-                "Login processing failed",
+                "Login processing failed", "Session processing failed", "Password change failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
         }
@@ -576,11 +612,11 @@ class AqkHttpE2e {
                 exercise("AQK8", 15);
                 check(api.isAlive());
                 System.out.println("AQK8_HTTP_RBAC=PASS");
+                phase = "persisted-limiter";
+                check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
                 phase = "sessions";
                 sessionLifecycle("AQK8", keys, db);
                 check(api.isAlive());
-                phase = "persisted-limiter";
-                check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
             } finally {
                 api.destroy();
                 if (!api.waitFor(5, TimeUnit.SECONDS)) {
