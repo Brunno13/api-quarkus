@@ -21,7 +21,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
 } else {
     requireCheck(process.env.AQK_VERIFY_SCHEMA === "after", "Missing schema check mode");
     const migrations = database.getCollection("schema_migrations");
-    for (const id of ["V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions"]) {
+    for (const id of ["V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index"]) {
         requireCheck(migrations.countDocuments({ _id: id }) === 1, "Missing migration record");
     }
     const email = database.users.getIndexes().find(index => index.name === "ux_users_email");
@@ -35,5 +35,20 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
     const info = database.getCollectionInfos({name: "auth_sessions"})[0];
     requireCheck(info && (!info.options.collation || info.options.collation.locale === "simple"),
         "Invalid session collection collation");
-    contract.validate(database.auth_sessions.getIndexes());
+    const sessionIndexes = database.auth_sessions.getIndexes();
+    contract.validate(sessionIndexes);
+    const userStatus = sessionIndexes.find(index => index.name === "ix_auth_sessions_user_status_last_used");
+    requireCheck(
+        userStatus &&
+            Object.keys(userStatus.key).length === 3 &&
+            userStatus.key.userId === 1 &&
+            userStatus.key.status === 1 &&
+            userStatus.key.lastUsedAt === -1 &&
+            (userStatus.unique ?? false) === false &&
+            (userStatus.sparse ?? false) === false &&
+            (userStatus.hidden ?? false) === false &&
+            userStatus.partialFilterExpression === undefined &&
+            userStatus.expireAfterSeconds === undefined,
+        "Missing or invalid session user index",
+    );
 }

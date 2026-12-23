@@ -44,7 +44,7 @@ prepare() {
   local -a shell=(timeout --kill-after=2s 30s mongosh --norc --nodb --quiet --file)
   AQK_VERIFY_SCHEMA=before "${shell[@]}" scripts/ci/aqk8_mongodb_check.js
   for pass in 1 2; do
-    for migration in db/migrations/V001__users_email_unique.js db/migrations/V002__user_credentials.js db/migrations/V003__auth_sessions.js; do
+    for migration in db/migrations/V001__users_email_unique.js db/migrations/V002__user_credentials.js db/migrations/V003__auth_sessions.js db/migrations/V004__auth_sessions_user_index.js; do
       "${shell[@]}" "$migration"
     done
     AQK_VERIFY_SCHEMA=after "${shell[@]}" scripts/ci/aqk8_mongodb_check.js

@@ -13,10 +13,11 @@ and both Linux ARM64 images automatically. Failure of either variant fails
 
 Before adopting a change that touches `aqk9_worker.py`'s `ASSETS`, coordinate
 installation of the reviewed worker and lab scripts with the operator. Include
-all entries in `ASSETS`, including V003 and its adjacent `auth_session_indexes.js`
-module, the schema validator and both Java probes. The worker compares the files
-byte for byte. Run V001 through V003 twice in each disposable lab. The session
-probe runs during the key switch, after the primary origin quota test.
+all entries in `ASSETS`, including V003, its adjacent `auth_session_indexes.js`
+module, V004 (`V004__auth_sessions_user_index.js`), the schema validator and both
+Java probes. The worker compares the files byte for byte. Run V001 through V004
+twice in each disposable lab. The session probe runs during the key switch,
+after the primary origin quota test.
 
 ## Registry contract
 

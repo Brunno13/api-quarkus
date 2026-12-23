@@ -101,7 +101,7 @@ These items are not additional authorized delivery phases or a prescribed implem
 | Language & Build | **Kotlin 2.4.10**, **Gradle 9.8.1**, **Java 21 bytecode** | Validated |
 | Framework & DI | **Quarkus 3.40.1 LTS**, REST, Jackson, CDI / Arc | Validated |
 | Validation & Docs | Hibernate Validator, SmallRye OpenAPI / Swagger | Configured |
-| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001–V003 required for session support |
+| Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001–V004 required for active sessions |
 | Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | External-key startup checks, one-time ADMIN bootstrap, persisted login, RS256 issuance and RBAC validated; staged RSA rotation supported, production rotation rehearsal pending |
 | Login protection | MongoDB fixed-window rate limiting, atomic counters, TTL, HMAC-SHA256, HTTP 429 | Isolated E2E and deployed identity/origin quotas, TTL and forged-header resistance validated; scheduled HMAC rotation supported, production rotation rehearsal pending |
 | Observability | SmallRye Health, JSON logging, external monitoring | Health/liveness/readiness and restricted access logging validated in private production; advanced observability and alert-delivery validation remain open |
@@ -143,10 +143,13 @@ db/
 │   ├── V001__users_email_unique.js
 │   ├── V002__user_credentials.js
 │   ├── V003__auth_sessions.js
+│   ├── V004__auth_sessions_user_index.js
 │   └── auth_session_indexes.js
 └── tests/
     ├── test_v001.sh
-    └── test_v002.sh
+    ├── test_v002.sh
+    ├── test_v003.sh
+    └── test_v004.sh
 
 src/main/docker/
 └── Dockerfile.native-arm64
@@ -293,9 +296,9 @@ Keys must be RSA **2048 bits or stronger** (3072 recommended). Mount the PEM fil
 
 #### Access token lifecycle
 
-`POST /auth/login` returns a reusable Bearer JWT with a fixed lifetime. Use `POST /auth/refresh` to rotate the single-use refresh token. Confirm identity with `GET /auth/session` and revoke renewal with `POST /auth/logout`. Both session operations require the access JWT. A new login, password reset, role change or shorter issuance lifetime leaves the original JWT and its embedded roles intact. A copied token may still work until expiration plus verifier tolerance, provided its key, issuer and audience remain trusted.
+`POST /auth/login` returns a reusable Bearer JWT with a fixed lifetime. Use `POST /auth/refresh` to rotate the single-use refresh token. Confirm identity with `GET /auth/session` and revoke renewal with `POST /auth/logout`. Manage connected devices with `GET /auth/sessions`, `DELETE /auth/sessions/{id}` (including self-revocation, idempotent on retries) and `DELETE /auth/sessions` (optional `?includeCurrent=true` for global logout). Change the authenticated user's password in `prod` with `PUT /auth/password`, which shares the `login_rate_limit_windows` rate-limit buckets with `POST /auth/login`, validates the new password policy before reserving a quota slot, updates the BCrypt hash and revokes all other active sessions. These four routes return `Cache-Control: private, no-store` and `Pragma: no-cache`. A new login, password reset, role change or shorter issuance lifetime leaves the original JWT and its embedded roles intact. A copied token may still work until expiration plus verifier tolerance, provided its key, issuer and audience remain trusted.
 
-Apply V001, V002 and V003 in order before enabling traffic. Keep `auth_session_indexes.js` beside V003. Both V003 and CI check all session index options before accepting the schema. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry and compatibility rules.
+Apply V001, V002, V003 and V004 in order before enabling traffic. Keep `auth_session_indexes.js` beside V003. V003, V004 and CI check session index definitions before accepting the schema. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index; V004 adds the compound `{ userId: 1, status: 1, lastUsedAt: -1 }` index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry, shared rate-limit, cross-collection write and compatibility rules.
 
 #### JWT cutover and RSA key rotation
 

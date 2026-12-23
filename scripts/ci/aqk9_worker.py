@@ -13,7 +13,8 @@ SCRATCH = Path("/var/tmp/aqk-oci")
 ASSETS = ("src/main/docker/Dockerfile.jvm", "src/main/docker/Dockerfile.native-arm64",
           "scripts/ci/AqkHttpE2e.java", "scripts/ci/AqkOciE2e.java", "scripts/ci/aqk8_mongodb_check.js",
           "db/migrations/V001__users_email_unique.js", "db/migrations/V002__user_credentials.js",
-          "db/migrations/V003__auth_sessions.js", "db/migrations/auth_session_indexes.js")
+          "db/migrations/V003__auth_sessions.js", "db/migrations/V004__auth_sessions_user_index.js",
+          "db/migrations/auth_session_indexes.js")
 if __name__ == "__main__":
     if not sys.flags.isolated or Path(__file__).resolve() != INSTALL / "aqk9_worker.py" or len(sys.argv) != 1:
         sys.exit("AQK9_OCI=FAIL (installation)")
