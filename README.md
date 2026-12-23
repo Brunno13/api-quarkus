@@ -576,7 +576,7 @@ before requiring them individually in branch protection.
 | `security-opengrep` | Blocking Kotlin SAST with exact tracked-file coverage of the API and identity tool main/test sources. |
 | `security-trivy` | Separate locked Gradle runtime vulnerability scans for the API and identity tool; both must pass the existing HIGH/CRITICAL blocking policy. |
 | `integration-mongodb` | Disposable MongoDB, migration checks and integration test reports. |
-| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also require JVM and ARM64 image E2E and candidate retention. |
+| `build-jvm` | Fork identity, Java 21 fast-jar build, archive verification and SHA-256. Pushes to `main` also run disposable `http-e2e-prod`. Protected `v*` tags additionally build/test both ARM64 images and publish the release directly. |
 | `quality-summary` | Requires **9/9** successful inputs. A passing run reports `CHECKS=9`, `PASSED=9`, `FAILED_OR_NOT_SUCCESSFUL=0` and `AQK_5_CONSOLIDATED_GATE=PASS`. |
 
 Run `python3 -B scripts/ci/test_aqk8_summary.py` from the repository root to check
@@ -752,20 +752,21 @@ Woodpecker (self-hosted build infrastructure)
        ├── security-opengrep
        ├── security-trivy
        ├── integration-mongodb
-       ├── build-jvm (includes HTTP E2E and OCI retention on main pushes)
+       ├── build-jvm (JVM fast-jar on PR; + HTTP E2E on main push; + ARM64 OCI & release on v* tag)
        └── quality-summary  (requires 9/9 SUCCESS)
        │
        ▼
 Gitea required checks / merge review
 ```
 
-On pushes to `main`, only the installed [administrative worker](docs/oci-runner.md) receives the Docker socket. Review workflow changes before execution. The worker builds and tests the two images sequentially without publication credentials. The publisher runs separately without Docker access.
+Only the installed [administrative worker](docs/oci-runner.md) on protected `v*` tags receives the Docker socket. PRs and pushes to `main` receive no Docker socket and no publication credentials. Review workflow changes before execution. The worker builds and tests the two images sequentially without publication credentials. The publisher runs separately without Docker access and prints the ready-to-paste Portainer `image:` reference after verifying all three published deliverables.
 
 ### JVM build candidates
 
-[build-jvm](.woodpecker/build-jvm.yml) runs on pull requests to `main` and pushes
-to `main`. It checks the fork identity, builds the API with Java 21 and validates
-the fast-jar using Python's standard library. Only the installed publisher handles retention and promotion. Keep
+[build-jvm](.woodpecker/build-jvm.yml) runs on pull requests to `main`, pushes
+to `main`, and protected `v*` release tags. It checks the fork identity, builds
+the API with Java 21 and validates the fast-jar using Python's standard library.
+Only the installed publisher handles release publication on tags. Keep
 the complete `quarkus-app/` tree together when moving or extracting the archive.
 
 To produce a local candidate, run these commands from the checkout with Git,
@@ -799,8 +800,8 @@ the distribution. Never package the separate `build/bootstrap-admin/` output.
 
 ### Production HTTP E2E on main
 
-Only a push to `main` runs the HTTP test in [build-jvm](.woodpecker/build-jvm.yml).
-The packager keeps its verified extraction in `build/e2e-app/` for that event.
+Pushes to `main` and protected `v*` tags run the HTTP test in [build-jvm](.woodpecker/build-jvm.yml).
+The packager keeps its verified extraction in `build/e2e-app/` for those events.
 The Java 21 step starts that copy in the `prod` profile on container loopback.
 It checks the archive digest and the manifest against the project identity, Git
 revision, pipeline number and retry count before setup and again before recording success.
@@ -829,10 +830,8 @@ login errors, cache headers and rate limiting with `Retry-After`.
 An unsuccessful test fails `build-jvm` and therefore `quality-summary`. A successful
 run writes `build/e2e-result.json` alongside the artifacts directory, with the
 candidate metadata and `httpE2e` set to `passed`. This file is workspace evidence.
-The retention step uploads the tested archive, checksum and HTTP evidence on
-protected main pushes when the publisher installation is configured. Before
-promoting a candidate, verify the trusted push
-results and the digest of the exact tested archive. A rebuilt archive may differ.
+On protected `v*` tags, the subsequent OCI build and release publisher consume
+these exact verified outputs and publish them directly when configured.
 For a failed run, use the reported phase to diagnose the problem and retry in a
 fresh workspace with a new disposable service. Never print the child process log.
 
@@ -871,11 +870,11 @@ and the matching `AQK9_PASS` marker. On interruption, inspect only resources
 with the lab's unique `aqk9.e2e` label. Preserve sanitized evidence and
 verify ownership before removing leftovers.
 
-The main push runs these checks sequentially on the build host. Record
+Protected `v*` tags run these checks sequentially on the build host. Record
 the platform, image ID, source revision and test results for each variant.
-Verify the registry manifest digest and physical ARM64 execution separately.
-This lab runner compiles its own probe. Keep it on the build host and use
-prebuilt probes on the physical acceptance host.
+Verify the registry manifest digest after automatic publication. Physical ARM64
+acceptance remains available on demand (for example after Mandrel, base image or
+major Quarkus upgrades) using prebuilt probes outside the build host.
 
 ### JVM package and ARM64 image promotion
 
@@ -883,11 +882,11 @@ The [JVM package guide](docs/jvm-publication.md) and [ARM64 publication guide](d
 
 | Event | Delivery workflow |
 | --- | --- |
-| Pull request to `main` | Build and verify the JVM archive, compile the Native smoke tests and run offline publication checks without registry credentials. |
-| Push to protected `main` | Test the extracted fast-jar and both ARM64 images, then retain all three candidates for the same commit, pipeline and attempt. |
-| Protected version tag | Verify the producer, tag policy and physical approval of both image digests, then promote the retained package and manifests without rebuilding. |
+| Pull request to `main` | Build and verify the JVM archive, compile the Native smoke tests and run offline publication checks without Docker socket or registry credentials. |
+| Push to protected `main` | Run all ten gates including disposable `http-e2e-prod` on the extracted fast-jar. No Native/OCI build, Docker socket, candidate retention or registry credentials. |
+| Protected version tag | Verify the protected `main` tip, 10/10 push checks, tag policy and dynamic version floor; build and test the JVM archive and both ARM64 images in E2E/QEMU; publish all three deliverables directly and print the Portainer `image:` reference. |
 
-For `v1.1.0`, the stable package version and both OCI tags are `1.1.0`. Verify each delivery independently. Publication is not atomic across the three artifacts. Deployment is a separate operation.
+For example, for `v1.2.3`, the stable package version and both OCI tags are `1.2.3`. Verify each delivery independently. Publication is not atomic across the three artifacts. Deployment is a separate manual operation.
 
 For offline publication checks, run `python3 -B scripts/ci/test_aqk8_release.py` and `python3 -B scripts/ci/test_aqk9_release.py` from the repository root.
 
