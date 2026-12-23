@@ -157,7 +157,7 @@ class AqkHttpE2e {
         for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
@@ -197,13 +197,23 @@ class AqkHttpE2e {
     Duration requestTimeout() { return Duration.ofSeconds(8); }
 
     HttpResponse<String> request(String path, String body, String token) throws Exception {
+        return sendMethod(body != null ? "POST" : "GET", path, body, token);
+    }
+
+    HttpResponse<String> sendMethod(String method, String path, String body, String token) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(requestTimeout())
                 .header("Accept", "application/json");
-        if (body != null) builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        var publisher = body != null ? HttpRequest.BodyPublishers.ofString(body) : HttpRequest.BodyPublishers.noBody();
+        if (body != null) builder.header("Content-Type", "application/json");
+        builder.method(method, publisher);
         if (token != null) builder.header("Authorization", "Bearer " + token);
         var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         check(response.headers().allValues("Set-Cookie").isEmpty());
-        if (path.startsWith("/auth/")) checkNoStore(response);
+        if (path.startsWith("/auth/sessions") || path.startsWith("/auth/password")) {
+            checkPrivateNoStore(response);
+        } else if (path.startsWith("/auth/")) {
+            checkNoStore(response);
+        }
         return response;
     }
 
@@ -297,6 +307,12 @@ class AqkHttpE2e {
     static void checkNoStore(HttpResponse<String> response) {
         var headers = response.headers();
         check(headers.allValues("Cache-Control").equals(List.of("no-store"))
+                && headers.allValues("Pragma").equals(List.of("no-cache")));
+    }
+
+    static void checkPrivateNoStore(HttpResponse<String> response) {
+        var headers = response.headers();
+        check(headers.allValues("Cache-Control").equals(List.of("private, no-store"))
                 && headers.allValues("Pragma").equals(List.of("no-cache")));
     }
 
@@ -417,6 +433,41 @@ class AqkHttpE2e {
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", "short")), null),
                 400, "Bad Request", "Invalid refresh request");
         errorBody(request("/auth/refresh", "{}", null), 400, "Bad Request", "Invalid refresh request");
+
+        // AQK-13: active sessions management and authenticated password change.
+        phase = "session-management";
+        String firstJwt = authenticate(sessionAccount, signer);
+        String secondJwt = authenticate(sessionAccount, signer);
+        String secondSid = json(request("/auth/session", null, secondJwt), 200).required("sessionId").textValue();
+        var listBody = json(sendMethod("GET", "/auth/sessions", null, firstJwt), 200);
+        check(listBody.required("sessions").size() == 2);
+        errorBody(sendMethod("DELETE", "/auth/sessions?includeCurrent=invalid", null, firstJwt),
+                400, "Bad Request", "Invalid includeCurrent parameter");
+        check(sendMethod("DELETE", "/auth/sessions/" + secondSid, null, firstJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/auth/sessions/" + secondSid, null, firstJwt).statusCode() == 204);
+        check(json(sendMethod("GET", "/auth/sessions", null, firstJwt), 200).required("sessions").size() == 1);
+
+        phase = "password-change";
+        String extraJwt = authenticate(sessionAccount, signer);
+        String extraRefresh = issuedRefreshTokens.getLast();
+        String newPassword = "New-Session-Password-" + java.util.UUID.randomUUID();
+        String badCurrentPayload = JSON.writeValueAsString(Map.of(
+                "currentPassword", wrong, "newPassword", newPassword));
+        errorBody(sendMethod("PUT", "/auth/password", badCurrentPayload, firstJwt),
+                401, "Unauthorized", "Invalid credentials");
+        String changePayload = JSON.writeValueAsString(Map.of(
+                "currentPassword", sessionAccount.password(), "newPassword", newPassword));
+        check(sendMethod("PUT", "/auth/password", changePayload, firstJwt).statusCode() == 204);
+        errorBody(request("/auth/session", null, extraJwt), 404, "Not Found", "Session not found");
+        errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", extraRefresh)), null),
+                401, "Unauthorized", "Invalid refresh token");
+        check(request("/auth/session", null, firstJwt).statusCode() == 200);
+        login(sessionAccount.email(), newPassword, 200);
+        String restorePayload = JSON.writeValueAsString(Map.of(
+                "currentPassword", newPassword, "newPassword", sessionAccount.password()));
+        check(sendMethod("PUT", "/auth/password", restorePayload, firstJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, firstJwt).statusCode() == 204);
+        errorBody(request("/auth/session", null, firstJwt), 404, "Not Found", "Session not found");
 
         System.out.println(prefix + "_HTTP_SESSIONS=PASS");
     }

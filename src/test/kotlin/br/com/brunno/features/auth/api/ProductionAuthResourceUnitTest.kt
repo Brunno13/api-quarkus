@@ -277,9 +277,10 @@ class ProductionAuthResourceUnitTest {
         return Proxy.newProxyInstance(
             HttpServerRequest::class.java.classLoader,
             arrayOf(HttpServerRequest::class.java),
-        ) { _, method, _ ->
+        ) { _, method, args ->
             when (method.name) {
                 "remoteAddress" -> address
+                "getHeader" -> if (args?.firstOrNull() == "User-Agent") "UnitTest/1.0" else null
                 "toString" -> "test-http-request"
                 else -> error("Unexpected HTTP method: ${method.name}")
             }
@@ -324,6 +325,11 @@ class ProductionAuthResourceUnitTest {
                 }
 
                 override fun create(credential: UserCredential): UserCredential = error("Unexpected create")
+
+                override fun updatePasswordHash(
+                    userId: UUID,
+                    newPasswordHash: String,
+                ): Boolean = error("Unexpected updatePasswordHash")
             }
         val hasher =
             object : PasswordHasher {
@@ -356,6 +362,11 @@ class ProductionAuthResourceUnitTest {
 
         override fun findById(id: UUID): AuthSession? = null
 
+        override fun findActiveByUserId(
+            userId: UUID,
+            now: Instant,
+        ): List<AuthSession> = emptyList()
+
         override fun findByTokenHash(tokenHash: String): AuthSession? = null
 
         override fun rotateCurrentTokenHash(
@@ -364,12 +375,20 @@ class ProductionAuthResourceUnitTest {
             newTokenHash: String,
             now: Instant,
             idleExpiresAt: Instant,
+            userAgent: String?,
+            ipAddress: String?,
         ): AuthSession? = null
 
         override fun revokeIfActive(
             sessionId: UUID,
             now: Instant,
         ): Boolean = false
+
+        override fun revokeActiveByUserId(
+            userId: UUID,
+            excludeSessionId: UUID?,
+            now: Instant,
+        ): Long = 0L
     }
 
     private class FixedRefreshGenerator : RefreshTokenGenerator {

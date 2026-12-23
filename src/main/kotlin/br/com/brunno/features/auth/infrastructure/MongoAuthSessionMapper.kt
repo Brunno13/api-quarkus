@@ -23,6 +23,8 @@ object MongoAuthSessionMapper {
     const val ABSOLUTE_EXPIRES_AT_FIELD = "absoluteExpiresAt"
     const val IDLE_EXPIRES_AT_FIELD = "idleExpiresAt"
     const val REVOKED_AT_FIELD = "revokedAt"
+    const val USER_AGENT_FIELD = "userAgent"
+    const val IP_ADDRESS_FIELD = "ipAddress"
 
     fun toDocument(session: AuthSession): Document =
         Document(ID_FIELD, session.id.toString())
@@ -36,6 +38,8 @@ object MongoAuthSessionMapper {
             .append(IDLE_EXPIRES_AT_FIELD, Date.from(session.idleExpiresAt))
             .apply {
                 session.revokedAt?.let { append(REVOKED_AT_FIELD, Date.from(it)) }
+                session.userAgent?.let { append(USER_AGENT_FIELD, it) }
+                session.ipAddress?.let { append(IP_ADDRESS_FIELD, it) }
             }
 
     fun toDomain(document: Document): AuthSession {
@@ -58,7 +62,18 @@ object MongoAuthSessionMapper {
                 document[REVOKED_AT_FIELD]?.let {
                     requireInstant(it, REVOKED_AT_FIELD)
                 },
+            userAgent = requireOptionalString(document[USER_AGENT_FIELD], USER_AGENT_FIELD),
+            ipAddress = requireOptionalString(document[IP_ADDRESS_FIELD], IP_ADDRESS_FIELD),
         )
+    }
+
+    private fun requireOptionalString(
+        value: Any?,
+        field: String,
+    ): String? {
+        if (value == null) return null
+        require(value is String) { "MongoDB auth session $field must be a string" }
+        return value
     }
 
     private fun requireUuid(

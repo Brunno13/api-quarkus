@@ -31,10 +31,10 @@ Use the [worker Dockerfile](../tools/oci-worker/Dockerfile) in an empty
 administrative build context. Verify the local Python base ID, Docker CLI
 and Buildx plugin binaries from the runner. Copy the binaries as `docker`
 and `docker-buildx`, the six reviewed Python modules listed in the Dockerfile,
-and the credential-free installation policy. Populate `assets/` with exactly
-the nine files in [ASSETS](../scripts/ci/aqk9_worker.py), preserving relative
-paths and LF endings. These are the two Dockerfiles, two Java probes, MongoDB
-check, migrations V001–V003 and their shared `auth_session_indexes.js` module. Exclude checkout state and credentials.
+and the credential-free installation policy. Populate `assets/` with exactly the ten files in [ASSETS](../scripts/ci/aqk9_worker.py),
+preserving relative paths and LF endings. These are the two Dockerfiles, two Java
+probes, MongoDB check, migrations V001–V004 and their shared
+`auth_session_indexes.js` module. Exclude checkout state and credentials.
 
 Build offline with `docker build --network=none --pull=false --provenance=false -q .`.
 Verify image ID, installed file hashes, ownership and permissions. Check the

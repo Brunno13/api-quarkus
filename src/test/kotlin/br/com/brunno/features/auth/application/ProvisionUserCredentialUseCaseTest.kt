@@ -181,6 +181,11 @@ class ProvisionUserCredentialUseCaseTest {
             created = credential
             return credential
         }
+
+        override fun updatePasswordHash(
+            userId: UUID,
+            newPasswordHash: String,
+        ): Boolean = throw AssertionError("Unexpected credential update")
     }
 
     private class FakePasswordHasher : PasswordHasher {

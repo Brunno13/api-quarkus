@@ -8,10 +8,13 @@ import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ABSOLUT
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.CURRENT_TOKEN_HASH_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.IDLE_EXPIRES_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ID_FIELD
+import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.IP_ADDRESS_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.LAST_USED_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.REVOKED_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.STATUS_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.USED_TOKEN_HASHES_FIELD
+import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.USER_AGENT_FIELD
+import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.USER_ID_FIELD
 import com.mongodb.MongoException
 import com.mongodb.WriteConcern
 import com.mongodb.client.MongoClient
@@ -19,6 +22,7 @@ import com.mongodb.client.MongoCollection
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.ReturnDocument
+import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
 import org.bson.Document
 import java.time.Instant
@@ -78,6 +82,24 @@ class MongoAuthSessionRepository internal constructor(
             .first()
             ?.let(MongoAuthSessionMapper::toDomain)
 
+    override fun findActiveByUserId(
+        userId: UUID,
+        now: Instant,
+    ): List<AuthSession> {
+        val current = Date.from(now.sessionTime())
+        return collection
+            .find(
+                Filters.and(
+                    Filters.eq(USER_ID_FIELD, userId.toString()),
+                    Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                    Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, current),
+                    Filters.gt(IDLE_EXPIRES_AT_FIELD, current),
+                ),
+            ).sort(Sorts.descending(LAST_USED_AT_FIELD))
+            .map(MongoAuthSessionMapper::toDomain)
+            .toList()
+    }
+
     override fun findByTokenHash(tokenHash: String): AuthSession? =
         collection
             .find(
@@ -94,6 +116,8 @@ class MongoAuthSessionRepository internal constructor(
         newTokenHash: String,
         now: Instant,
         idleExpiresAt: Instant,
+        userAgent: String?,
+        ipAddress: String?,
     ): AuthSession? {
         // Validate before mutating: a malformed or repeated hash must fail
         // closed without corrupting the stored session state.
@@ -115,17 +139,19 @@ class MongoAuthSessionRepository internal constructor(
                 Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, Date.from(now)),
                 Filters.gt(IDLE_EXPIRES_AT_FIELD, Date.from(now)),
             )
-        val update =
-            Updates.combine(
+        val updates =
+            mutableListOf(
                 Updates.set(CURRENT_TOKEN_HASH_FIELD, newTokenHash),
                 Updates.set(LAST_USED_AT_FIELD, Date.from(now)),
                 Updates.set(IDLE_EXPIRES_AT_FIELD, Date.from(idleExpiresAt)),
                 Updates.push(USED_TOKEN_HASHES_FIELD, expectedCurrentHash),
             )
+        AuthSession.sanitizeUserAgent(userAgent)?.let { updates += Updates.set(USER_AGENT_FIELD, it) }
+        AuthSession.sanitizeIpAddress(ipAddress)?.let { updates += Updates.set(IP_ADDRESS_FIELD, it) }
         val document =
             collection.findOneAndUpdate(
                 filter,
-                update,
+                Updates.combine(updates),
                 FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
             )
         return document?.let(MongoAuthSessionMapper::toDomain)
@@ -152,5 +178,38 @@ class MongoAuthSessionRepository internal constructor(
                 ),
             )
         return result.modifiedCount == 1L
+    }
+
+    override fun revokeActiveByUserId(
+        userId: UUID,
+        excludeSessionId: UUID?,
+        now: Instant,
+    ): Long {
+        val filter =
+            if (excludeSessionId != null) {
+                Filters.and(
+                    Filters.eq(USER_ID_FIELD, userId.toString()),
+                    Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                    Filters.ne(ID_FIELD, excludeSessionId.toString()),
+                )
+            } else {
+                Filters.and(
+                    Filters.eq(USER_ID_FIELD, userId.toString()),
+                    Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                )
+            }
+        val revokedAt = Document("\$max", listOf("\$$LAST_USED_AT_FIELD", Date.from(now)))
+        val result =
+            collection.updateMany(
+                filter,
+                listOf(
+                    Document(
+                        "\$set",
+                        Document(STATUS_FIELD, AuthSessionStatus.REVOKED.name)
+                            .append(REVOKED_AT_FIELD, revokedAt),
+                    ),
+                ),
+            )
+        return result.modifiedCount
     }
 }

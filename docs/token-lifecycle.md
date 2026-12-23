@@ -116,8 +116,35 @@ on every replica. This affects all clients using that key.
 | 429 on login | Respect Retry-After in seconds. Avoid automatic attempts. |
 | 500 or transport failure | Login may be retried by the user. On refresh assume the credential may be consumed. Require a new login. Retry identity lookup with bounded backoff. Always finish local logout. |
 
-## Planned device management (2.24)
+## Active sessions and password change (AQK-13)
 
-Session listing and remote revocation of one or all devices remain planned.
-Current logout prevents renewal for the current session. JWTs already issued
-remain subject to normal verification, including expiry and clock skew.
+All four routes below require a valid Bearer JWT with a canonical `sub` and `sid`
+claim, and return `Cache-Control: private, no-store` and `Pragma: no-cache`:
+
+- `GET /auth/sessions` — returns `{"sessions": [...]}` for the caller's active
+  sessions ordered by `lastUsedAt` descending (`id`, `current`, sanitized
+  `userAgent`, verified peer `ipAddress`, `createdAt`, `lastUsedAt`, `expiresAt`).
+  Requires the caller's current session to be active (`404` otherwise).
+- `DELETE /auth/sessions/{id}` — revokes any session owned by the caller,
+  including the caller's own session (`204`). Self-revocation is idempotent on
+  retries; revoking another session requires the caller's current session to be
+  active (`404` otherwise). Invalid UUIDs return `400`; unknown or third-party
+  IDs return `404`.
+- `DELETE /auth/sessions` — revokes all other active sessions (`204`). Passing
+  `?includeCurrent=true` performs a global logout (`204`). Any value other than
+  `true` or `false` returns `400`.
+- `PUT /auth/password` (`prod` only) — accepts `{"currentPassword", "newPassword"}`.
+  Validates the new password policy (at least 15 Unicode code points, at most
+  72 UTF-8 bytes, different from current → `400`), reserves rate-limit capacity
+  before BCrypt verification using the **same** `login_rate_limit_windows`
+  buckets as `POST /auth/login` (`429` + `Retry-After`), verifies the current
+  password (`401` on mismatch), updates the BCrypt hash (cost 12, journaled),
+  and revokes all **other** active sessions while keeping the current session
+  active (`204`). Because credential update and bulk session revocation touch
+  separate MongoDB collections, a transient failure on the second write leaves
+  the new password active until other sessions are revoked or expire.
+
+Apply migration `V004__auth_sessions_user_index.js` after `V003` before deploying
+this revision. Revoking a session immediately blocks `/auth/refresh` (`401`) and
+`/auth/session*` / `/auth/password` (`404`). Already issued access JWTs remain
+valid until expiration plus verifier clock skew.

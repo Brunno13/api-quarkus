@@ -156,6 +156,7 @@ class Lab:
             apply("/migrations/V001__users_email_unique.js")
             apply("/migrations/V002__user_credentials.js")
             apply("/migrations/V003__auth_sessions.js")
+            apply("/migrations/V004__auth_sessions_user_index.js")
             apply("/check.js")
             report(f"MIGRATIONS_{i}_PASS")
         return cid

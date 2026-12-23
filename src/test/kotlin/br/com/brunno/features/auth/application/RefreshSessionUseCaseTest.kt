@@ -266,6 +266,11 @@ class RefreshSessionUseCaseTest {
 
         override fun findById(id: UUID): AuthSession? = sessions[id]
 
+        override fun findActiveByUserId(
+            userId: UUID,
+            now: Instant,
+        ): List<AuthSession> = throw AssertionError("Unexpected findActiveByUserId")
+
         override fun findByTokenHash(tokenHash: String): AuthSession? =
             sessions.values.firstOrNull {
                 it.currentTokenHash == tokenHash || tokenHash in it.usedTokenHashes
@@ -277,6 +282,8 @@ class RefreshSessionUseCaseTest {
             newTokenHash: String,
             now: Instant,
             idleExpiresAt: Instant,
+            userAgent: String?,
+            ipAddress: String?,
         ): AuthSession? {
             var result: AuthSession? = null
             sessions.computeIfPresent(sessionId) { _, current ->
@@ -310,6 +317,12 @@ class RefreshSessionUseCaseTest {
             if (revokedNow) revokedIds += sessionId
             return revokedNow
         }
+
+        override fun revokeActiveByUserId(
+            userId: UUID,
+            excludeSessionId: UUID?,
+            now: Instant,
+        ): Long = throw AssertionError("Unexpected bulk revocation")
     }
 
     /** Simulates a concurrent winner rotating the token before this call lands. */
@@ -322,6 +335,8 @@ class RefreshSessionUseCaseTest {
             newTokenHash: String,
             now: Instant,
             idleExpiresAt: Instant,
+            userAgent: String?,
+            ipAddress: String?,
         ): AuthSession? {
             rotations++
             val current = findById(sessionId) ?: return null

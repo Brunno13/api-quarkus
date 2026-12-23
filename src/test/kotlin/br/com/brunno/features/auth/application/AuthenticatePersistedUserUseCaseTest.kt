@@ -218,5 +218,10 @@ class AuthenticatePersistedUserUseCaseTest {
             val reason = "Unexpected credential creation"
             throw AssertionError(reason)
         }
+
+        override fun updatePasswordHash(
+            userId: UUID,
+            newPasswordHash: String,
+        ): Boolean = throw AssertionError("Unexpected credential update")
     }
 }

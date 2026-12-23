@@ -36,12 +36,16 @@ class AuthSession(
     absoluteExpiresAt: Instant,
     idleExpiresAt: Instant,
     revokedAt: Instant?,
+    userAgent: String? = null,
+    ipAddress: String? = null,
 ) {
     val createdAt = createdAt.sessionTime()
     val lastUsedAt = lastUsedAt.sessionTime()
     val absoluteExpiresAt = absoluteExpiresAt.sessionTime()
     val idleExpiresAt = idleExpiresAt.sessionTime()
     val revokedAt = revokedAt?.sessionTime()
+    val userAgent: String? = sanitizeUserAgent(userAgent)
+    val ipAddress: String? = sanitizeIpAddress(ipAddress)
 
     init {
         require(HASH_PATTERN.matches(currentTokenHash)) {
@@ -75,6 +79,8 @@ class AuthSession(
         newTokenHash: String,
         now: Instant,
         idleExpiresAt: Instant,
+        userAgent: String? = this.userAgent,
+        ipAddress: String? = this.ipAddress,
     ): AuthSession {
         require(HASH_PATTERN.matches(newTokenHash)) {
             "Current token hash must be lowercase SHA-256 hex"
@@ -103,6 +109,8 @@ class AuthSession(
             absoluteExpiresAt = absoluteExpiresAt,
             idleExpiresAt = idleExpiresAt,
             revokedAt = revokedAt,
+            userAgent = sanitizeUserAgent(userAgent) ?: this.userAgent,
+            ipAddress = sanitizeIpAddress(ipAddress) ?: this.ipAddress,
         )
     }
 
@@ -123,6 +131,8 @@ class AuthSession(
             absoluteExpiresAt = absoluteExpiresAt,
             idleExpiresAt = idleExpiresAt,
             revokedAt = now,
+            userAgent = userAgent,
+            ipAddress = ipAddress,
         )
     }
 
@@ -133,7 +143,25 @@ class AuthSession(
 
     companion object {
         const val MAX_ROTATIONS = 10_000
+        const val MAX_USER_AGENT_LENGTH = 256
+        const val MAX_IP_ADDRESS_LENGTH = 64
         private val HASH_PATTERN = Regex("[0-9a-f]{64}")
+
+        /** Removes control characters, trims whitespace and caps length for safe storage and display. */
+        fun sanitizeUserAgent(raw: String?): String? {
+            if (raw == null) return null
+            val cleaned = raw.filterNot(Char::isISOControl).trim()
+            return cleaned.takeIf { it.isNotEmpty() }?.take(MAX_USER_AGENT_LENGTH)
+        }
+
+        /** Keeps only bounded printable origin addresses without control characters. */
+        fun sanitizeIpAddress(raw: String?): String? {
+            if (raw == null) return null
+            val trimmed = raw.trim()
+            return trimmed.takeIf {
+                it.isNotEmpty() && it.length <= MAX_IP_ADDRESS_LENGTH && it.none(Char::isISOControl)
+            }
+        }
 
         /** Opens a new session with explicit absolute and idle deadlines. */
         fun open(
@@ -142,6 +170,8 @@ class AuthSession(
             now: Instant,
             absoluteExpiresAt: Instant,
             idleExpiresAt: Instant,
+            userAgent: String? = null,
+            ipAddress: String? = null,
         ): AuthSession =
             AuthSession(
                 id = UUID.randomUUID(),
@@ -154,6 +184,8 @@ class AuthSession(
                 absoluteExpiresAt = absoluteExpiresAt,
                 idleExpiresAt = idleExpiresAt,
                 revokedAt = null,
+                userAgent = userAgent,
+                ipAddress = ipAddress,
             )
     }
 }

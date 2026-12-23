@@ -21,6 +21,8 @@ class LoginPersistedUserUseCase(
     fun execute(
         email: String,
         rawPassword: String,
+        userAgent: String? = null,
+        ipAddress: String? = null,
     ): AuthenticatedSession {
         val user = authenticate.execute(email, rawPassword)
         val issuedRefreshToken = refreshTokenGenerator.generate()
@@ -33,6 +35,8 @@ class LoginPersistedUserUseCase(
                     now = now,
                     absoluteExpiresAt = now.plusSeconds(sessionPolicy.absoluteTtlSeconds),
                     idleExpiresAt = now.plusSeconds(sessionPolicy.idleTtlSeconds),
+                    userAgent = userAgent,
+                    ipAddress = ipAddress,
                 ),
             )
         val token = tokenIssuer.issue(user, session.id)

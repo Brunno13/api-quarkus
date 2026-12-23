@@ -435,6 +435,130 @@ class MongoAuthSessionRepositoryIntegrationTest {
         assertTrue(before == sessions().find().first(), "expiry was incorrectly treated as replay")
     }
 
+    @Test
+    fun `lists active sessions ordered by last use and isolates other users`() {
+        val otherUserId = UUID.randomUUID()
+        val older =
+            repository.create(
+                AuthSession.open(
+                    userId = userId,
+                    currentTokenHash = hashA,
+                    now = now,
+                    absoluteExpiresAt = now.plusSeconds(3600),
+                    idleExpiresAt = now.plusSeconds(600),
+                    userAgent = "OlderClient/1.0",
+                    ipAddress = "192.0.2.10",
+                ),
+            )
+        val newer =
+            repository.create(
+                AuthSession.open(
+                    userId = userId,
+                    currentTokenHash = hashB,
+                    now = now.plusSeconds(10),
+                    absoluteExpiresAt = now.plusSeconds(3600),
+                    idleExpiresAt = now.plusSeconds(600),
+                    userAgent = "NewerClient/2.0",
+                    ipAddress = "192.0.2.20",
+                ),
+            )
+        val otherUsers =
+            repository.create(
+                AuthSession.open(
+                    userId = otherUserId,
+                    currentTokenHash = hashC,
+                    now = now.plusSeconds(20),
+                    absoluteExpiresAt = now.plusSeconds(3600),
+                    idleExpiresAt = now.plusSeconds(600),
+                ),
+            )
+        val revoked = repository.create(newSession("d".repeat(64)))
+        assertTrue(repository.revokeIfActive(revoked.id, now.plusSeconds(5)))
+
+        val active = repository.findActiveByUserId(userId, now.plusSeconds(15))
+        assertEquals(listOf(newer.id, older.id), active.map { it.id })
+        assertEquals("NewerClient/2.0", active[0].userAgent)
+        assertEquals("192.0.2.20", active[0].ipAddress)
+        assertTrue(active.none { it.id == otherUsers.id || it.id == revoked.id })
+    }
+
+    @Test
+    fun `bulk revocation respects excludeSessionId and isolates third parties`() {
+        val otherUserId = UUID.randomUUID()
+        val keep = repository.create(newSession(hashA))
+        val target = repository.create(newSession(hashB))
+        val thirdParty =
+            repository.create(
+                AuthSession.open(
+                    userId = otherUserId,
+                    currentTokenHash = hashC,
+                    now = now,
+                    absoluteExpiresAt = now.plusSeconds(3600),
+                    idleExpiresAt = now.plusSeconds(600),
+                ),
+            )
+
+        assertEquals(1L, repository.revokeActiveByUserId(userId, excludeSessionId = keep.id, now = now.plusSeconds(5)))
+        assertEquals(AuthSessionStatus.ACTIVE, repository.findById(keep.id)?.status)
+        assertEquals(AuthSessionStatus.REVOKED, repository.findById(target.id)?.status)
+        assertEquals(now.plusSeconds(5), repository.findById(target.id)?.revokedAt)
+        assertEquals(AuthSessionStatus.ACTIVE, repository.findById(thirdParty.id)?.status)
+
+        assertEquals(1L, repository.revokeActiveByUserId(userId, excludeSessionId = null, now = now.plusSeconds(10)))
+        assertEquals(AuthSessionStatus.REVOKED, repository.findById(keep.id)?.status)
+        assertEquals(AuthSessionStatus.ACTIVE, repository.findById(thirdParty.id)?.status)
+    }
+
+    @Test
+    fun `reads legacy sessions without metadata and updates metadata selectively on rotation`() {
+        val id = UUID.randomUUID()
+        sessions().insertOne(
+            Document("_id", id.toString())
+                .append("userId", userId.toString())
+                .append("status", AuthSessionStatus.ACTIVE.name)
+                .append("currentTokenHash", hashA)
+                .append("usedTokenHashes", emptyList<String>())
+                .append("createdAt", Date.from(now))
+                .append("lastUsedAt", Date.from(now))
+                .append("absoluteExpiresAt", Date.from(now.plusSeconds(3600)))
+                .append("idleExpiresAt", Date.from(now.plusSeconds(600))),
+        )
+        val legacy = checkNotNull(repository.findById(id))
+        assertNull(legacy.userAgent)
+        assertNull(legacy.ipAddress)
+
+        val rotated =
+            checkNotNull(
+                repository.rotateCurrentTokenHash(
+                    id,
+                    hashA,
+                    hashB,
+                    now.plusSeconds(10),
+                    now.plusSeconds(610),
+                    userAgent = "Device/1.0",
+                    ipAddress = "198.51.100.7",
+                ),
+            )
+        assertEquals("Device/1.0", rotated.userAgent)
+        assertEquals("198.51.100.7", rotated.ipAddress)
+
+        // Blank/control-only values must preserve previous stored metadata.
+        val preserved =
+            checkNotNull(
+                repository.rotateCurrentTokenHash(
+                    id,
+                    hashB,
+                    hashC,
+                    now.plusSeconds(20),
+                    now.plusSeconds(620),
+                    userAgent = " \u0007 ",
+                    ipAddress = "",
+                ),
+            )
+        assertEquals("Device/1.0", preserved.userAgent)
+        assertEquals("198.51.100.7", preserved.ipAddress)
+    }
+
     private fun newSession(
         currentHash: String,
         absoluteTtlSeconds: Long = 60,

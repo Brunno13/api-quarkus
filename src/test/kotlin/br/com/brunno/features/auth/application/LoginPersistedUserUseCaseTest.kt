@@ -237,6 +237,11 @@ class LoginPersistedUserUseCaseTest {
             val reason = "Unexpected credential creation"
             throw AssertionError(reason)
         }
+
+        override fun updatePasswordHash(
+            userId: UUID,
+            newPasswordHash: String,
+        ): Boolean = throw AssertionError("Unexpected credential update")
     }
 
     private class FakePasswords : PasswordHasher {
@@ -260,6 +265,11 @@ class LoginPersistedUserUseCaseTest {
 
         override fun findById(id: UUID): AuthSession? = throw AssertionError("Unexpected findById")
 
+        override fun findActiveByUserId(
+            userId: UUID,
+            now: Instant,
+        ): List<AuthSession> = throw AssertionError("Unexpected findActiveByUserId")
+
         override fun findByTokenHash(tokenHash: String): AuthSession? = throw AssertionError("Unexpected findByHash")
 
         override fun rotateCurrentTokenHash(
@@ -268,12 +278,20 @@ class LoginPersistedUserUseCaseTest {
             newTokenHash: String,
             now: Instant,
             idleExpiresAt: Instant,
+            userAgent: String?,
+            ipAddress: String?,
         ): AuthSession? = throw AssertionError("Unexpected rotation")
 
         override fun revokeIfActive(
             sessionId: UUID,
             now: Instant,
         ): Boolean = throw AssertionError("Unexpected revocation")
+
+        override fun revokeActiveByUserId(
+            userId: UUID,
+            excludeSessionId: UUID?,
+            now: Instant,
+        ): Long = throw AssertionError("Unexpected bulk revocation")
     }
 
     private class FixedGenerator : RefreshTokenGenerator {

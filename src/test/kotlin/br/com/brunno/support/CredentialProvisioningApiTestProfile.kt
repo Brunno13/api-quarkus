@@ -43,4 +43,15 @@ class TestUserCredentialRepository : UserCredentialRepository {
         credentials[credential.userId] = credential
         return credential
     }
+
+    override fun updatePasswordHash(
+        userId: UUID,
+        newPasswordHash: String,
+    ): Boolean {
+        if (!credentials.containsKey(userId)) {
+            return false
+        }
+        credentials[userId] = UserCredential(userId, newPasswordHash)
+        return true
+    }
 }

@@ -60,6 +60,14 @@ class TestAuthSessionRepository : AuthSessionRepository {
 
     override fun findById(id: UUID): AuthSession? = sessions[id]
 
+    override fun findActiveByUserId(
+        userId: UUID,
+        now: Instant,
+    ): List<AuthSession> =
+        sessions.values
+            .filter { it.userId == userId && it.isActiveAt(now) }
+            .sortedByDescending { it.lastUsedAt }
+
     override fun findByTokenHash(tokenHash: String): AuthSession? =
         sessions.values.firstOrNull {
             it.currentTokenHash == tokenHash || tokenHash in it.usedTokenHashes
@@ -71,6 +79,8 @@ class TestAuthSessionRepository : AuthSessionRepository {
         newTokenHash: String,
         now: Instant,
         idleExpiresAt: Instant,
+        userAgent: String?,
+        ipAddress: String?,
     ): AuthSession? {
         var result: AuthSession? = null
         sessions.computeIfPresent(sessionId) { _, current ->
@@ -82,7 +92,14 @@ class TestAuthSessionRepository : AuthSessionRepository {
             if (!eligible) {
                 return@computeIfPresent current
             }
-            val rotated = current.rotated(newTokenHash, now, idleExpiresAt)
+            val rotated =
+                current.rotated(
+                    newTokenHash = newTokenHash,
+                    now = now,
+                    idleExpiresAt = idleExpiresAt,
+                    userAgent = AuthSession.sanitizeUserAgent(userAgent) ?: current.userAgent,
+                    ipAddress = AuthSession.sanitizeIpAddress(ipAddress) ?: current.ipAddress,
+                )
             result = rotated
             rotated
         }
@@ -103,6 +120,22 @@ class TestAuthSessionRepository : AuthSessionRepository {
         }
         if (revokedNow) revokedIds += sessionId
         return revokedNow
+    }
+
+    override fun revokeActiveByUserId(
+        userId: UUID,
+        excludeSessionId: UUID?,
+        now: Instant,
+    ): Long {
+        var count = 0L
+        sessions.keys.toList().forEach { id ->
+            if (excludeSessionId != null && id == excludeSessionId) return@forEach
+            val existing = sessions[id] ?: return@forEach
+            if (existing.userId == userId && revokeIfActive(id, now)) {
+                count++
+            }
+        }
+        return count
     }
 }
 

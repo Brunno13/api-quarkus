@@ -1,12 +1,17 @@
 package br.com.brunno.features.auth.api
 
+import br.com.brunno.features.auth.api.dto.ActiveSessionsResponse
 import br.com.brunno.features.auth.api.dto.PersistedLoginResponse
 import br.com.brunno.features.auth.api.dto.RefreshRequest
 import br.com.brunno.features.auth.api.dto.SessionIdentityResponse
+import br.com.brunno.features.auth.api.dto.SessionSummaryResponse
 import br.com.brunno.features.auth.application.GetSessionUseCase
 import br.com.brunno.features.auth.application.InvalidSessionException
+import br.com.brunno.features.auth.application.ListActiveSessionsUseCase
 import br.com.brunno.features.auth.application.LogoutSessionUseCase
 import br.com.brunno.features.auth.application.RefreshSessionUseCase
+import br.com.brunno.features.auth.application.RevokeAllSessionsUseCase
+import br.com.brunno.features.auth.application.RevokeSessionUseCase
 import br.com.brunno.features.auth.application.SessionNotFoundException
 import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.shared.error.ApiErrorResponse
@@ -18,18 +23,22 @@ import io.quarkus.security.Authenticated
 import io.quarkus.security.ForbiddenException
 import io.quarkus.security.UnauthorizedException
 import io.quarkus.security.identity.SecurityIdentity
+import io.vertx.core.http.HttpServerRequest
 import jakarta.validation.ConstraintViolationException
 import jakarta.validation.Valid
 import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.Consumes
+import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
 import jakarta.ws.rs.POST
 import jakarta.ws.rs.Path
+import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
+import jakarta.ws.rs.QueryParam
 import jakarta.ws.rs.WebApplicationException
+import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
-import org.eclipse.microprofile.jwt.JsonWebToken
 import org.eclipse.microprofile.openapi.annotations.Operation
 import org.eclipse.microprofile.openapi.annotations.media.Content
 import org.eclipse.microprofile.openapi.annotations.media.Schema
@@ -38,7 +47,6 @@ import org.eclipse.microprofile.openapi.annotations.responses.APIResponse
 import org.eclipse.microprofile.openapi.annotations.tags.Tag
 import org.jboss.logging.Logger
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper
-import java.util.UUID
 
 /**
  * Refresh session endpoints, active when persisted session storage is
@@ -58,6 +66,9 @@ class AuthSessionResource(
     private val refreshSessionUseCase: RefreshSessionUseCase,
     private val logoutSessionUseCase: LogoutSessionUseCase,
     private val getSessionUseCase: GetSessionUseCase,
+    private val listActiveSessionsUseCase: ListActiveSessionsUseCase,
+    private val revokeSessionUseCase: RevokeSessionUseCase,
+    private val revokeAllSessionsUseCase: RevokeAllSessionsUseCase,
     private val identity: SecurityIdentity,
 ) {
     @POST
@@ -94,10 +105,15 @@ class AuthSessionResource(
     )
     fun refresh(
         @RequestBody(required = true) @Valid request: RefreshRequest?,
+        @Context httpRequest: HttpServerRequest,
     ): PersistedLoginResponse {
         if (request == null) throw BadRequestException()
 
-        return PersistedLoginResponse.from(refreshSessionUseCase.execute(request.refreshToken))
+        val userAgent = httpRequest.getHeader("User-Agent")
+        val ipAddress = httpRequest.remoteAddress()?.hostAddress()
+        return PersistedLoginResponse.from(
+            refreshSessionUseCase.execute(request.refreshToken, userAgent, ipAddress),
+        )
     }
 
     @POST
@@ -130,7 +146,7 @@ class AuthSessionResource(
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     fun logout(): Response {
-        val (userId, sessionId) = authenticatedSessionIds()
+        val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
         logoutSessionUseCase.execute(userId, sessionId)
         return Response.noContent().build()
     }
@@ -166,25 +182,130 @@ class AuthSessionResource(
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     fun session(): SessionIdentityResponse {
-        val (userId, sessionId) = authenticatedSessionIds()
+        val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
         return SessionIdentityResponse.from(getSessionUseCase.execute(userId, sessionId))
     }
 
-    // Reads sub and sid from the verified JWT principal. Missing or malformed
-    // values are rejected with the generic session failure.
-    private fun authenticatedSessionIds(): Pair<UUID, UUID> {
-        val principal =
-            identity.principal as? JsonWebToken
-                ?: throw InvalidSessionException(INVALID_TOKEN_REASON)
+    @GET
+    @Path("/sessions")
+    @Authenticated
+    @Operation(
+        summary = "List active sessions",
+        description =
+            "Lists active sessions belonging to the authenticated user, ordered by most recent " +
+                "activity. Marks the caller's session with current=true. Requires the current session " +
+                "to be active.",
+    )
+    @APIResponse(
+        responseCode = "200",
+        description = "Active sessions",
+        content = [Content(schema = Schema(implementation = ActiveSessionsResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "401",
+        description = "Missing or invalid access token",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "404",
+        description = "Current session not found or inactive",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "500",
+        description = "Session processing failed",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    fun listSessions(): ActiveSessionsResponse {
+        val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
+        val active = listActiveSessionsUseCase.execute(userId, sessionId)
+        return ActiveSessionsResponse(
+            sessions = active.map { SessionSummaryResponse.from(it, sessionId) },
+        )
+    }
 
-        val subject = principal.subject?.let(::canonicalSessionUuid)
-        val sidClaim = principal.getClaim<Any?>(SID_CLAIM)
-        val sessionId = (sidClaim as? String)?.let(::canonicalSessionUuid)
+    @DELETE
+    @Path("/sessions/{id}")
+    @Authenticated
+    @Operation(
+        summary = "Revoke a session by ID",
+        description =
+            "Revokes a session owned by the authenticated user, including the caller's own session. " +
+                "Idempotent for already-revoked sessions owned by the caller. Returns 404 for unknown " +
+                "or third-party sessions.",
+    )
+    @APIResponse(responseCode = "204", description = "Session revoked")
+    @APIResponse(
+        responseCode = "400",
+        description = "Invalid session ID format",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "401",
+        description = "Missing or invalid access token",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "404",
+        description = "Session not found or owned by another user",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "500",
+        description = "Session processing failed",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    fun revokeSession(
+        @PathParam("id") rawId: String,
+    ): Response {
+        val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
+        val targetId = canonicalSessionUuid(rawId) ?: return AuthApiErrors.badRequest("Invalid session ID")
+        revokeSessionUseCase.execute(userId, sessionId, targetId)
+        return Response.noContent().build()
+    }
 
-        if (subject == null || sessionId == null) {
-            throw InvalidSessionException(INVALID_TOKEN_REASON)
-        }
-        return subject to sessionId
+    @DELETE
+    @Path("/sessions")
+    @Authenticated
+    @Operation(
+        summary = "Revoke active sessions",
+        description =
+            "Revokes all other active sessions owned by the authenticated user while keeping the " +
+                "current session active. Set includeCurrent=true to perform a global logout.",
+    )
+    @APIResponse(
+        responseCode = "204",
+        description = "Active sessions revoked",
+    )
+    @APIResponse(
+        responseCode = "400",
+        description = "Invalid includeCurrent query parameter",
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
+    @APIResponse(
+        responseCode = "401",
+        description = "Authentication required",
+    )
+    @APIResponse(
+        responseCode = "404",
+        description = "Caller session is inactive or absent",
+    )
+    @APIResponse(
+        responseCode = "500",
+        description = "Bulk revocation failed",
+    )
+    fun revokeAllSessions(
+        @QueryParam("includeCurrent") rawIncludeCurrent: String?,
+    ): Response {
+        val includeCurrent =
+            when (rawIncludeCurrent) {
+                null, "false" -> false
+                "true" -> true
+                else -> return AuthApiErrors.badRequest("Invalid includeCurrent parameter")
+            }
+        val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
+        revokeAllSessionsUseCase.execute(userId, sessionId, includeCurrent)
+        return Response.noContent().build()
     }
 
     // Scoped to this resource. Never forward a parser, storage or token
@@ -230,9 +351,6 @@ class AuthSessionResource(
     }
 
     private companion object {
-        const val SID_CLAIM = "sid"
-        const val INVALID_TOKEN_REASON = "Invalid session token"
-
         val log: Logger = Logger.getLogger(AuthSessionResource::class.java)
         val sessionMapper = InvalidSessionExceptionMapper()
         val notFoundMapper = SessionNotFoundExceptionMapper()
