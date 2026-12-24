@@ -17,13 +17,14 @@ Ordinary API calls do not reset inactivity. The server checks expiry independent
 After 10,000 successful rotations the next exchange ends the session and requires login.
 This bounds each session's history while keeping every consumed hash available for replay detection.
 
-`GET /auth/session` requires a Bearer JWT and returns `user`, `sessionId` and the absolute
-`expiresAt` for an active session. `POST /auth/logout` uses the same credentials and returns
-204 even if the stored session is already revoked. Both routes return 401 for an invalid JWT
-or a legacy JWT without `sid`, and 404 for a missing or foreign session. Identity lookup
-also returns 404 for an inactive session. Sign in again to upgrade legacy credentials.
-Clients that ignore additional login fields can continue using access tokens alone.
-The older v1.1.0 server only supports login.
+`GET /auth/session` requires a Bearer JWT with an active persisted session and returns
+`user`, `sessionId` and the absolute `expiresAt`. `POST /auth/logout` uses the same
+credentials and returns `204` even if the stored session is already revoked (after
+confirming persistence). Both routes return `401` for an invalid JWT or a legacy JWT
+without `sid`. In `GET /auth/session` (and every other protected endpoint), a revoked,
+expired or missing session returns the standardized `401` (`code: "SESSION_REVOKED"`).
+In `POST /auth/logout`, a missing or foreign session returns `404`. Sign in again to
+upgrade legacy credentials.
 
 Send the access token in the `Authorization` header using the Bearer scheme over
 HTTPS. Keep it out of URLs, logs, analytics and ordinary application storage.
@@ -64,20 +65,16 @@ still apply its own resource checks.
 
 | Event | Effect on an outstanding access token |
 |---|---|
-| Another login, refresh, reuse detection or logout | Other copies remain usable. Multiple tokens can be valid simultaneously. |
-| Password change, administrator recovery or role change | The signed claims remain intact. An old ADMIN token can still authorize administrative requests after a downgrade. Login and refresh read current roles. |
+| Another login or refresh of the same active session | Other copies belonging to still-active sessions remain usable until expiry. |
+| Logout, session revocation, reuse detection or password change (other sessions) | **Immediately blocked** with `401` (`code: "SESSION_REVOKED"`) on every protected endpoint by `ActiveSessionIdentityAugmentor`. |
+| Role change (without revoking the session) | The signed claims in `groups` remain intact until refresh or revocation. Login and refresh read current roles. |
 | Restart or change to `APP_AUTH_JWT_ACCESS_TOKEN_TTL_SECONDS` | The original expiration remains in force. The new lifetime applies only to newly issued tokens. |
 | Change to verifier tolerance | The new tolerance applies when validating outstanding tokens. |
 | Change to trusted issuer or audience | Tokens that no longer match are rejected. |
 | RSA key rotation | Earlier tokens remain eligible while their verification key is trusted. Removing that key rejects every token that needs it. |
 
-For example, a token issued at 12:00 UTC with a 900-second lifetime expires at
-12:15. A password change at 12:05 and a second login at 12:06 leave that
-deadline unchanged. Operators must also account for verifier tolerance when
-estimating the last possible acceptance time.
-
-If a credential or token is compromised, contain access while existing JWTs
-can still be accepted. Password replacement alone cannot invalidate a copy.
+Because active-session validation runs on every protected request in `prod`, revoking
+a session or changing the password immediately invalidates access for revoked sessions.
 For signing-key compromise, follow the [emergency key removal procedure](../README.md#jwt-cutover-and-rsa-key-rotation)
 on every replica. This affects all clients using that key.
 
@@ -110,9 +107,10 @@ on every replica. This affects all clients using that key.
 |---|---|
 | 400 on login or refresh | Correct the input or client payload. Do not loop. Start a new login if the stored record is unusable. |
 | 401 on login or refresh | Show a generic login failure or clear the rejected refresh session and sign in again. |
-| 401 on identity or protected calls | Only a client with a usable refresh credential can rotate once. An old JWT without sid requires login. |
+| 401 with `code: "SESSION_REVOKED"` | Session is no longer active. Immediately clear local tokens/state and redirect to login without calling `/auth/refresh`. |
+| 401 on identity or protected calls (without `SESSION_REVOKED`) | Only a client with a usable refresh credential can rotate once. An old JWT without `sid` requires login. |
 | 403 on protected calls | Respect the denial. Do not trigger refresh. |
-| 404 on identity or logout | The session cannot be confirmed. Clear local state. A missing business resource does not imply session expiry. |
+| 404 on logout | The session does not exist for this user. Clear local state. A missing business resource on other routes does not imply session expiry. |
 | 429 on login | Respect Retry-After in seconds. Avoid automatic attempts. |
 | 500 or transport failure | Login may be retried by the user. On refresh assume the credential may be consumed. Require a new login. Retry identity lookup with bounded backoff. Always finish local logout. |
 
@@ -124,12 +122,12 @@ claim, and return `Cache-Control: private, no-store` and `Pragma: no-cache`:
 - `GET /auth/sessions` — returns `{"sessions": [...]}` for the caller's active
   sessions ordered by `lastUsedAt` descending (`id`, `current`, sanitized
   `userAgent`, verified peer `ipAddress`, `createdAt`, `lastUsedAt`, `expiresAt`).
-  Requires the caller's current session to be active (`404` otherwise).
+  Requires the caller's current session to be active (`401 SESSION_REVOKED` otherwise).
 - `DELETE /auth/sessions/{id}` — revokes any session owned by the caller,
   including the caller's own session (`204`). Self-revocation is idempotent on
   retries; revoking another session requires the caller's current session to be
-  active (`404` otherwise). Invalid UUIDs return `400`; unknown or third-party
-  IDs return `404`.
+  active (`401 SESSION_REVOKED` otherwise). Invalid UUIDs return `400`; unknown or
+  third-party IDs return `404`.
 - `DELETE /auth/sessions` — revokes all other active sessions (`204`). Passing
   `?includeCurrent=true` performs a global logout (`204`). Any value other than
   `true` or `false` returns `400`.
@@ -144,7 +142,37 @@ claim, and return `Cache-Control: private, no-store` and `Pragma: no-cache`:
   separate MongoDB collections, a transient failure on the second write leaves
   the new password active until other sessions are revoked or expire.
 
+## Centralized active-session validation (AQK-26)
+
+When `app.auth.sessions.enabled=true` (enabled in `prod`), `ActiveSessionIdentityAugmentor`
+enforces an active persisted session on **every** authenticated endpoint before
+authorization (`@RolesAllowed`), multipart parsing and resource execution.
+
+- **Lookup:** queries `auth_sessions` directly by `_id` using a lightweight
+  projection (`_id`, `userId`, `status`, `absoluteExpiresAt`, `idleExpiresAt`),
+  never loading `usedTokenHashes` and without any in-memory cache.
+- **Standardized `401` response:** when the session referenced by `sid` is
+  revoked, expired, missing, owned by another user, or when the JWT lacks a
+  canonical `sub`/`sid`, the API immediately aborts with `401 Unauthorized`,
+  `WWW-Authenticate: Bearer error="invalid_token"`, `Cache-Control: no-store`,
+  `Pragma: no-cache`, and:
+  ```json
+  {
+    "title": "Unauthorized",
+    "status": 401,
+    "code": "SESSION_REVOKED",
+    "detail": "Session is no longer active"
+  }
+  ```
+- **Fail-closed:** if MongoDB fails during validation, the request is aborted
+  with `500` and never admitted.
+- **Idempotent logout exception:** `POST /auth/logout` and self-revocation
+  `DELETE /auth/sessions/{currentSid}` pass through to the resource so it can
+  verify ownership and ensure revocation is persisted before returning `204`.
+- **Client handling:** on `401` with `code: "SESSION_REVOKED"`, clients should
+  immediately clear local tokens/data and redirect to login without attempting
+  refresh. On `401` without that code (e.g. expired access JWT), attempt one
+  refresh via `POST /auth/refresh`.
+
 Apply migration `V004__auth_sessions_user_index.js` after `V003` before deploying
-this revision. Revoking a session immediately blocks `/auth/refresh` (`401`) and
-`/auth/session*` / `/auth/password` (`404`). Already issued access JWTs remain
-valid until expiration plus verifier clock skew.
+this revision.

@@ -2,7 +2,9 @@ package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
 import br.com.brunno.features.auth.domain.AuthSessionRepository
+import br.com.brunno.features.auth.domain.AuthSessionState
 import br.com.brunno.features.auth.domain.AuthSessionStatus
+import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.features.auth.domain.sessionTime
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ABSOLUTE_EXPIRES_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.CURRENT_TOKEN_HASH_FIELD
@@ -21,6 +23,7 @@ import com.mongodb.client.MongoClient
 import com.mongodb.client.MongoCollection
 import com.mongodb.client.model.Filters
 import com.mongodb.client.model.FindOneAndUpdateOptions
+import com.mongodb.client.model.Projections
 import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.Sorts
 import com.mongodb.client.model.Updates
@@ -81,6 +84,43 @@ class MongoAuthSessionRepository internal constructor(
             .find(Filters.eq(ID_FIELD, id.toString()))
             .first()
             ?.let(MongoAuthSessionMapper::toDomain)
+
+    override fun findStateById(id: UUID): AuthSessionState? {
+        val document =
+            collection
+                .find(Filters.eq(ID_FIELD, id.toString()))
+                .projection(
+                    Projections.include(
+                        ID_FIELD,
+                        USER_ID_FIELD,
+                        STATUS_FIELD,
+                        MongoAuthSessionMapper.ABSOLUTE_EXPIRES_AT_FIELD,
+                        MongoAuthSessionMapper.IDLE_EXPIRES_AT_FIELD,
+                    ),
+                ).first()
+                ?: return null
+        val storedId =
+            (document[ID_FIELD] as? String)?.let(::canonicalSessionUuid)
+                ?: error("MongoDB auth session ID is invalid")
+        val userId =
+            (document[USER_ID_FIELD] as? String)?.let(::canonicalSessionUuid)
+                ?: error("MongoDB auth session user ID is invalid")
+        val statusName = document[STATUS_FIELD] as? String ?: error("MongoDB auth session status must be a string")
+        val status = AuthSessionStatus.valueOf(statusName)
+        val absoluteExpiresAt =
+            (document[ABSOLUTE_EXPIRES_AT_FIELD] as? Date)?.toInstant()
+                ?: error("MongoDB auth session absoluteExpiresAt must be a date")
+        val idleExpiresAt =
+            (document[IDLE_EXPIRES_AT_FIELD] as? Date)?.toInstant()
+                ?: error("MongoDB auth session idleExpiresAt must be a date")
+        return AuthSessionState(
+            id = storedId,
+            userId = userId,
+            status = status,
+            absoluteExpiresAt = absoluteExpiresAt,
+            idleExpiresAt = idleExpiresAt,
+        )
+    }
 
     override fun findActiveByUserId(
         userId: UUID,
