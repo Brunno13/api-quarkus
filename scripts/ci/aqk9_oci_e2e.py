@@ -19,6 +19,8 @@ URI = "mongodb://aqk-mongo:27017/?directConnection=true&serverSelectionTimeoutMS
 ROOT = Path(__file__).resolve().parents[2]
 BAD = ("MISSING", "MISMATCH", "DUPLICATE")
 GOOD = ("PRIMARY", "SWITCH", "RETIRED", "NO_HMAC", "STORE")
+PROBE_UID = 65534
+PROBE_GID = 65534
 
 
 def require(ok, reason):
@@ -152,11 +154,23 @@ class Lab:
                         "mongosh", "--norc", "--nodb", "--quiet", "--file", file)
 
         apply("/check.js", "before")
+        migrations_dir = self.root / "db/migrations"
+        migration_files = []
+        expected_num = 1
+        for entry in sorted(migrations_dir.iterdir(), key=lambda p: p.name):
+            if entry.name == "auth_session_indexes.js":
+                require(entry.is_file() and not entry.is_symlink(), "invalid_migrations")
+                continue
+            match = re.fullmatch(r"V([0-9]{3})__[a-z0-9_]+\.js", entry.name)
+            require(match is not None and entry.is_file() and not entry.is_symlink(), "invalid_migrations")
+            require(int(match.group(1)) == expected_num, "non_sequential_migrations")
+            expected_num += 1
+            migration_files.append(entry.name)
+        require(len(migration_files) >= 4 and migration_files[0] == "V001__users_email_unique.js",
+                "missing_migrations")
         for i in (1, 2):
-            apply("/migrations/V001__users_email_unique.js")
-            apply("/migrations/V002__user_credentials.js")
-            apply("/migrations/V003__auth_sessions.js")
-            apply("/migrations/V004__auth_sessions_user_index.js")
+            for name in migration_files:
+                apply("/migrations/" + name)
             apply("/check.js")
             report(f"MIGRATIONS_{i}_PASS")
         return cid
@@ -280,10 +294,15 @@ class Lab:
                 keys = Path(private, "keys")
                 keys.mkdir()
                 keys.chmod(0o755)
+                probe_uid = PROBE_UID if os.getuid() == 0 else os.getuid()
+                probe_gid = PROBE_GID if os.getgid() == 0 else os.getgid()
+                if os.getuid() == 0:
+                    os.chown(keys, probe_uid, probe_gid)
                 mongo = self.mongo()
                 self.phase = "probe"
                 client = self.create("probe", "--network", self.network, "-i",
-                                     "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+                                     "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                                     "--user", f"{probe_uid}:{probe_gid}", "-e", "HOME=/tmp",
                                      "-e", "MONGODB_DATABASE=" + self.db, "--tmpfs", "/tmp:rw,exec",
                                      "--mount", f"type=bind,src={keys},dst=/keys",
                                      "--mount", f"type=bind,src={self.app},dst=/app,readonly",

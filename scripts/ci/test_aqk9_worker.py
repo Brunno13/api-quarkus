@@ -74,9 +74,17 @@ class WorkerTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
 
-            for name in worker.ASSETS:
+            migrations = (
+                "db/migrations/V001__users_email_unique.js",
+                "db/migrations/V002__user_credentials.js",
+                "db/migrations/V003__auth_sessions.js",
+                "db/migrations/V004__auth_sessions_user_index.js",
+            )
+            for name in worker.TRUSTED_ASSETS:
                 put(base / "assets" / name, b"reviewed")
                 put(root / name, b"reviewed")
+            for name in (*worker.ISOLATED_ASSETS, *migrations):
+                put(root / name, b"isolated-v1")
             put(root / "scripts/ci/aqk9_build.py", b"untrusted")
             put(root / "build/e2e-result.json", b"proof")
             put(root / "template/identity.json", json.dumps(dict(
@@ -88,12 +96,57 @@ class WorkerTest(unittest.TestCase):
             with patch.object(worker, "INSTALL", base):
                 worker.stage(root, base / "approved", POLICY, proof)
                 self.assertFalse((base / "approved/scripts/ci/aqk9_build.py").exists())
-                for name in (*worker.ASSETS, "build/e2e-result.json"):
+                for name in (*worker.ISOLATED_ASSETS, *migrations):
+                    self.assertEqual((base / "approved" / name).read_bytes(), b"isolated-v1")
+                self.assertEqual((base / "approved/scripts/ci").stat().st_mode & 0o777, 0o755)
+                self.assertEqual((base / "approved/scripts/ci/AqkHttpE2e.java").stat().st_mode & 0o777, 0o644)
+                self.assertEqual((base / "approved/build/e2e-app").stat().st_mode & 0o777, 0o755)
+                self.assertEqual((base / "approved/build/e2e-app/data").stat().st_mode & 0o777, 0o644)
+
+                # Drift in pinned Dockerfiles or E2E proof must still fail closed.
+                for name in (*worker.TRUSTED_ASSETS, "build/e2e-result.json"):
                     saved = (root / name).read_bytes()
                     put(root / name, b"changed")
                     with self.subTest(name=name), self.assertRaises(release.Refused):
                         worker.stage(root, base / "rejected", POLICY, proof)
                     put(root / name, saved)
+
+                # Adding a new versioned migration or updating an E2E probe from the
+                # authorized tag commit works without rebuilding the worker image.
+                put(root / "db/migrations/V005__future_index.js", b"future-migration")
+                put(root / "scripts/ci/AqkHttpE2e.java", b"updated-probe")
+                worker.stage(root, base / "evolved", POLICY, proof)
+                self.assertEqual(
+                    (base / "evolved/db/migrations/V005__future_index.js").read_bytes(),
+                    b"future-migration",
+                )
+                self.assertEqual(
+                    (base / "evolved/scripts/ci/AqkHttpE2e.java").read_bytes(),
+                    b"updated-probe",
+                )
+
+                # Symlinks and invalid migration names in isolated inputs are still refused.
+                bad_link = root / "db/migrations/V006__linked.js"
+                bad_link.symlink_to(root / "db/migrations/V001__users_email_unique.js")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "symlink-bad", POLICY, proof)
+                bad_link.unlink()
+
+                put(root / "db/migrations/Vbad.js", b"bad-name")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "name-bad", POLICY, proof)
+                (root / "db/migrations/Vbad.js").unlink()
+
+                put(root / "db/migrations/unexpected.js", b"unexpected")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "unexpected-bad", POLICY, proof)
+                (root / "db/migrations/unexpected.js").unlink()
+
+                put(root / "db/migrations/V007__gap.js", b"gap")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "gap-bad", POLICY, proof)
+                (root / "db/migrations/V007__gap.js").unlink()
+
                 worker.stage(root, base / "restored", POLICY, proof)
 
     def test_linked_workspace_file_is_rejected(self):

@@ -43,8 +43,23 @@ prepare() {
   echo 'AQK8_MONGO_READY=PASS'
   local -a shell=(timeout --kill-after=2s 30s mongosh --norc --nodb --quiet --file)
   AQK_VERIFY_SCHEMA=before "${shell[@]}" scripts/ci/aqk8_mongodb_check.js
+  local -a migrations=()
+  local entry base expected_num=1 num
+  while IFS= read -r entry; do
+    [[ ! -L $entry && -f $entry ]] || fail 'unsafe migration entry'
+    base=${entry##*/}
+    if [[ $base == auth_session_indexes.js ]]; then
+      continue
+    fi
+    [[ $base =~ ^V([0-9]{3})__[a-z0-9_]+\.js$ ]] || fail 'invalid migration filename'
+    num=$((10#${BASH_REMATCH[1]}))
+    (( num == expected_num )) || fail 'non-sequential migration version'
+    expected_num=$((expected_num + 1))
+    migrations+=("$entry")
+  done < <(LC_ALL=C find db/migrations -maxdepth 1 -mindepth 1 | sort)
+  (( ${#migrations[@]} >= 4 )) && [[ ${migrations[0]} == db/migrations/V001__users_email_unique.js ]] || fail 'missing migrations'
   for pass in 1 2; do
-    for migration in db/migrations/V001__users_email_unique.js db/migrations/V002__user_credentials.js db/migrations/V003__auth_sessions.js db/migrations/V004__auth_sessions_user_index.js; do
+    for migration in "${migrations[@]}"; do
       "${shell[@]}" "$migration"
     done
     AQK_VERIFY_SCHEMA=after "${shell[@]}" scripts/ci/aqk8_mongodb_check.js

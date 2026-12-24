@@ -9,15 +9,35 @@ isolated QEMU E2E lab, and directly publishes the [JVM package](jvm-publication.
 and both Linux ARM64 images automatically. Failure of either variant fails
 `build-jvm` and blocks publication.
 
-## Session migration and trusted inputs
+## Session migration and trusted inputs (AQK-25)
 
-Before adopting a change that touches `aqk9_worker.py`'s `ASSETS`, coordinate
-installation of the reviewed worker and lab scripts with the operator. Include
-all entries in `ASSETS`, including V003, its adjacent `auth_session_indexes.js`
-module, V004 (`V004__auth_sessions_user_index.js`), the schema validator and both
-Java probes. The worker compares the files byte for byte. Run V001 through V004
-twice in each disposable lab. The session probe runs during the key switch,
-after the primary origin quota test.
+`aqk9_worker.py` separates **host-privileged / image-defining inputs** from
+**isolated lab-only inputs**:
+
+- **Pinned in `aqk-oci-worker:2.20` (`TRUSTED_ASSETS` + worker modules):**
+  `aqk8_jvm.py`, `aqk8_release.py`, `aqk9_worker.py`, `aqk9_oci.py`,
+  `aqk9_oci_e2e.py`, `aqk9_build.py`, `publisher.json`,
+  `src/main/docker/Dockerfile.jvm` and `src/main/docker/Dockerfile.native-arm64`.
+  The worker compares the two Dockerfiles byte for byte against `/opt/aqk/assets/`.
+  Any change to these files requires a supervised offline rebuild on the build host.
+- **Loaded from the authorized tag commit (`ISOLATED_ASSETS` + `db/migrations/V*.js`):**
+  `scripts/ci/AqkHttpE2e.java`, `scripts/ci/AqkOciE2e.java`,
+  `scripts/ci/aqk8_mongodb_check.js`, `db/migrations/auth_session_indexes.js` and
+  all versioned migrations `db/migrations/V[0-9]{3}__*.js`.
+- **Why this is safe (invariants that must never be weakened):**
+  1. `aqk9_worker.py` only runs on a **protected `refs/tags/v*` tag** created by an
+     authorized maintainer over a commit on **protected `main`** (human PR approval)
+     with **10/10 passing push checks** verified via the Gitea and Woodpecker APIs.
+  2. Every staged file is verified as a regular file inside the workspace (symlinks,
+     hardlinks, path escapes and unexpected migration filenames are refused).
+  3. Migrations and Java probes execute **exclusively inside disposable containers**
+     (`mongo` and non-root `probe`) on an `--internal` Docker network with **no
+     Docker socket** and **no publication credentials**.
+  4. The worker image itself is **never** rebuilt or promoted by the CI pipeline.
+
+Run all versioned migrations (`V001` through the latest `V*.js`) twice in each
+disposable lab. The session probe runs during the key switch, after the primary
+origin quota test.
 
 ## Registry contract
 
