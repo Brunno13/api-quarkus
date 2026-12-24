@@ -30,11 +30,66 @@ accept this risk.
 Use the [worker Dockerfile](../tools/oci-worker/Dockerfile) in an empty
 administrative build context. Verify the local Python base ID, Docker CLI
 and Buildx plugin binaries from the runner. Copy the binaries as `docker`
-and `docker-buildx`, the six reviewed Python modules listed in the Dockerfile,
-and the credential-free installation policy. Populate `assets/` with exactly the ten files in [ASSETS](../scripts/ci/aqk9_worker.py),
-preserving relative paths and LF endings. These are the two Dockerfiles, two Java
-probes, MongoDB check, migrations V001–V004 and their shared
-`auth_session_indexes.js` module. Exclude checkout state and credentials.
+and `docker-buildx`, the six reviewed Python modules listed in the Dockerfile
+(`aqk8_jvm.py`, `aqk8_release.py`, `aqk9_worker.py`, `aqk9_oci.py`,
+`aqk9_oci_e2e.py`, `aqk9_build.py`), and the credential-free installation policy
+(`publisher.json`). Populate `assets/` with the two pinned Dockerfiles in
+[TRUSTED_ASSETS](../scripts/ci/aqk9_worker.py) (`src/main/docker/Dockerfile.jvm`
+and `src/main/docker/Dockerfile.native-arm64`), preserving relative paths and LF
+endings. Exclude checkout state and credentials.
+
+### Security boundary for isolated lab inputs (AQK-25)
+
+Migrations (`db/migrations/V*.js`, `db/migrations/auth_session_indexes.js`) and
+E2E probes (`scripts/ci/AqkHttpE2e.java`, `scripts/ci/AqkOciE2e.java`,
+`scripts/ci/aqk8_mongodb_check.js`) are **no longer pinned inside the worker
+image**. They are staged from the checkout during a tag release so feature PRs
+adding migrations or E2E checks do not require manual VM104 rebuilds.
+
+**Invariants that keep this boundary safe (never weaken in future changes):**
+- `aqk9_worker.py` verifies via Gitea and Woodpecker APIs that the run is an
+  authorized **protected `refs/tags/v*` tag** on **protected `main`** with
+  **10/10 passing push checks** on the exact same SHA before staging anything.
+- Every staged file must be a regular file inside the workspace (symlinks,
+  hardlinks, path traversal and non-matching migration names are rejected).
+- Isolated inputs never run in the worker process or with `/var/run/docker.sock`:
+  they execute only inside disposable `mongo` and non-root `probe` containers on
+  an `--internal` Docker network without publication credentials.
+- The 6 Python worker modules and the 2 image Dockerfiles remain pinned in
+  `aqk-oci-worker:2.20`. Never allow CI to rebuild or retag the worker image.
+
+### Supervised rebuild procedure (when pinned worker files change)
+
+Run a supervised offline rebuild on the build host **only** when one of the 8
+pinned files (`aqk8_jvm.py`, `aqk8_release.py`, `aqk9_worker.py`, `aqk9_oci.py`,
+`aqk9_oci_e2e.py`, `aqk9_build.py`, `Dockerfile.jvm`, `Dockerfile.native-arm64`)
+or `tools/oci-worker/Dockerfile` changes:
+
+```bash
+# 1. Preserve the current image for rollback and copy existing binaries/policy
+sudo docker ps --filter ancestor=aqk-oci-worker:2.20
+OLD_ID="$(sudo docker image inspect -f '{{.Id}}' aqk-oci-worker:2.20)"
+sudo docker tag "$OLD_ID" aqk-oci-worker:rollback-prev
+WORK="$(sudo mktemp -d /root/aqk-worker.XXXXXXXX)"
+CID="$(sudo docker create aqk-oci-worker:rollback-prev)"
+sudo docker cp "$CID:/usr/bin/docker" "$WORK/docker"
+sudo docker cp "$CID:/usr/libexec/docker/cli-plugins/docker-buildx" "$WORK/docker-buildx"
+sudo docker cp "$CID:/opt/aqk/." "$WORK/"
+sudo docker rm -f "$CID" >/dev/null
+
+# 2. Copy the reviewed tools/oci-worker/Dockerfile into $WORK/Dockerfile,
+#    keep only the two pinned Dockerfiles under $WORK/assets/src/main/docker/
+#    (removing any obsolete assets/db or assets/scripts entries from pre-AQK-25 images),
+#    and replace only the SHA-256-verified updated files in $WORK (mode 0444, root:root).
+# 3. Build offline and verify manifest diff + negative credential boundary
+NEW_ID="$(sudo docker build --network=none --pull=false --provenance=false -q "$WORK")"
+sudo docker run --rm --network=none --read-only --cap-drop=ALL \
+  -e CI_PIPELINE_EVENT=push -e CI_REPO=<owner>/<repo> "$NEW_ID"
+# Must exit 1 with: AQK9_OCI=FAIL (Refused)
+
+# 4. Promote after verifying the manifest diff
+sudo docker tag "$NEW_ID" aqk-oci-worker:2.20
+```
 
 Build offline with `docker build --network=none --pull=false --provenance=false -q .`.
 Verify image ID, installed file hashes, ownership and permissions. Check the
@@ -44,7 +99,8 @@ environment. The plugin checks the active repository, protected main revision, m
 release tag, authorized sender, passing 10/10 push checks on that commit,
 pipeline, attempt, workflow, step and prior evidence via public trusted APIs
 before building and before returning the two OCI layouts. It copies selected
-inputs as data, rejects links and compares helpers with the installed bytes.
+inputs as data, rejects links and compares the pinned Dockerfiles with the
+installed bytes.
 Checkout code runs only in steps or child containers without Docker access.
 
 Use the default Buildx builder with a containerd image store and OCI directory

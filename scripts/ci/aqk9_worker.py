@@ -10,11 +10,25 @@ from contextlib import chdir
 
 INSTALL = Path("/opt/aqk")
 SCRATCH = Path("/var/tmp/aqk-oci")
-ASSETS = ("src/main/docker/Dockerfile.jvm", "src/main/docker/Dockerfile.native-arm64",
-          "scripts/ci/AqkHttpE2e.java", "scripts/ci/AqkOciE2e.java", "scripts/ci/aqk8_mongodb_check.js",
-          "db/migrations/V001__users_email_unique.js", "db/migrations/V002__user_credentials.js",
-          "db/migrations/V003__auth_sessions.js", "db/migrations/V004__auth_sessions_user_index.js",
-          "db/migrations/auth_session_indexes.js")
+# Privileged or image-defining files that stay pinned in the installed worker
+# image and require a supervised offline rebuild on VM104 whenever modified.
+TRUSTED_ASSETS = (
+    "src/main/docker/Dockerfile.jvm",
+    "src/main/docker/Dockerfile.native-arm64",
+)
+# Backward-compatible alias used by tests and installation checklists.
+ASSETS = TRUSTED_ASSETS
+# Isolated lab-only inputs executed strictly inside disposable containers
+# (no Docker socket, no credentials, --internal network, non-root user) from
+# the authorized protected tag on protected main (10/10 push checks verified).
+ISOLATED_ASSETS = (
+    "scripts/ci/AqkHttpE2e.java",
+    "scripts/ci/AqkOciE2e.java",
+    "scripts/ci/aqk8_mongodb_check.js",
+    "db/migrations/auth_session_indexes.js",
+)
+MIGRATION_NAME = re.compile(r"V([0-9]{3})__[a-z0-9_]+\.js")
+MIGRATION_HELPERS = frozenset({"auth_session_indexes.js"})
 if __name__ == "__main__":
     if not sys.flags.isolated or Path(__file__).resolve() != INSTALL / "aqk9_worker.py" or len(sys.argv) != 1:
         sys.exit("AQK9_OCI=FAIL (installation)")
@@ -84,14 +98,46 @@ def checked(root, relative):
     return current
 
 
+def stage_migrations(root, work):
+    migrations_dir = checked(root, "db/migrations")
+    require(migrations_dir.is_dir() and not migrations_dir.is_symlink(), "missing migrations directory")
+    found = []
+    expected_num = 1
+    for child in sorted(migrations_dir.iterdir(), key=lambda p: p.name):
+        if child.name in MIGRATION_HELPERS:
+            continue
+        match = MIGRATION_NAME.fullmatch(child.name)
+        require(match is not None, "invalid migration filename")
+        require(int(match.group(1)) == expected_num, "non-sequential migration version")
+        expected_num += 1
+        src = checked(root, f"db/migrations/{child.name}")
+        regular(src)
+        dest = work / "db/migrations" / child.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(read_file(src))
+        found.append(child.name)
+    require(len(found) >= 4 and found[0] == "V001__users_email_unique.js", "missing required migrations")
+
+
+def make_world_readable(path):
+    """Allow the non-root probe container to read staged read-only mounts under umask 077."""
+    if path.is_dir():
+        path.chmod(0o755)
+        for child in path.iterdir():
+            make_world_readable(child)
+    else:
+        regular(path)
+        path.chmod(0o644)
+
+
 def stage(root, work, policy, proof):
     version, _, expected = proof
     evidence = checked(root, "build/e2e-result.json")
     regular(evidence)
     require(sha256(read_file(evidence)) == expected, "wrong JVM test evidence")
-    # Only the installed Dockerfiles and lab scripts are used. Compare with
-    # tracked inputs to require reinstallation when reviewed helpers change.
-    for name in ASSETS:
+    # Dockerfiles stay pinned in the installed worker image; drift requires a
+    # supervised offline rebuild on the build host.
+    for name in TRUSTED_ASSETS:
         trusted = read_file(INSTALL / "assets" / name)
         actual = checked(root, name)
         regular(actual)
@@ -99,6 +145,16 @@ def stage(root, work, policy, proof):
         dest = work / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(trusted)
+    # Isolated E2E probes and migrations come from the verified protected tag
+    # commit (approved main + 10/10 push checks) and run only inside disposable
+    # non-root containers without Docker socket or publication credentials.
+    for name in ISOLATED_ASSETS:
+        src = checked(root, name)
+        regular(src)
+        dest = work / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(read_file(src))
+    stage_migrations(root, work)
     for name in ("template/identity.json", "src/main/resources/application.properties"):
         src = checked(root, name)
         regular(src)
@@ -110,6 +166,8 @@ def stage(root, work, policy, proof):
             and identity["projectVersion"] == version, "identity mismatch")
     for rel in (build.APP, build.INPUT):
         stage_tree(checked(root, rel), work / rel)
+    make_world_readable(work / "scripts/ci")
+    make_world_readable(work / build.APP)
 
 
 def main():

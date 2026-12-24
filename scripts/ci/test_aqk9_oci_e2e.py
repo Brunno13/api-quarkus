@@ -20,7 +20,8 @@ class LabTest(unittest.TestCase):
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
 
-    def test_sessions_migration_is_trusted_and_applied_on_both_passes(self):
+    def test_sessions_migration_is_isolated_and_applied_dynamically_on_both_passes(self):
+        import tempfile
         import aqk9_worker as worker
         migrations = [
             "V001__users_email_unique.js",
@@ -28,12 +29,68 @@ class LabTest(unittest.TestCase):
             "V003__auth_sessions.js",
             "V004__auth_sessions_user_index.js",
         ]
-        for name in [*migrations, "auth_session_indexes.js"]:
-            self.assertIn("db/migrations/" + name, worker.ASSETS)
+        # AQK-25: Dockerfiles remain pinned in worker.TRUSTED_ASSETS; migrations and lab helpers
+        # are isolated lab inputs staged from the checked-out repository.
+        self.assertEqual(
+            worker.ASSETS,
+            ("src/main/docker/Dockerfile.jvm", "src/main/docker/Dockerfile.native-arm64"),
+        )
+        self.assertIn("db/migrations/auth_session_indexes.js", worker.ISOLATED_ASSETS)
+        for name in migrations:
+            self.assertNotIn("db/migrations/" + name, worker.ASSETS)
         with patch.object(self.lab, "create", return_value=CONTAINER):
             self.lab.mongo()
         files = [c.args[-1] for c in self.lab.docker.call_args_list if "--file" in c.args]
         self.assertEqual(files, ["/check.js"] + (["/migrations/" + m for m in migrations] + ["/check.js"]) * 2)
+
+        # Dynamic discovery picks up future V005+ migrations without rebuilding the worker image.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mig_dir = root / "db/migrations"
+            mig_dir.mkdir(parents=True)
+            future = [*migrations, "V005__future_index.js"]
+            for name in [*future, "auth_session_indexes.js"]:
+                (mig_dir / name).write_text("// stub\n", encoding="utf-8")
+            dynamic_lab = oci.Lab("native", IMAGE, Path("build/quarkus-app"), False, root=root)
+            dynamic_lab.docker = Mock()
+            with patch.object(dynamic_lab, "create", return_value=CONTAINER):
+                dynamic_lab.mongo()
+            dyn_files = [c.args[-1] for c in dynamic_lab.docker.call_args_list if "--file" in c.args]
+            self.assertEqual(
+                dyn_files,
+                ["/check.js"] + (["/migrations/" + m for m in future] + ["/check.js"]) * 2,
+            )
+
+    def test_probe_runs_non_root_with_dropped_capabilities(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            lab = oci.Lab("native", IMAGE, Path("build/quarkus-app"), False, private=Path(td))
+            lab.docker = Mock(side_effect=["linux/arm64:1001", IMAGE, "", NETWORK, "true"])
+            created = []
+
+            def capture_create(role, *args):
+                created.append((role, args))
+                raise RuntimeError("stop_after_probe_create")
+
+            with patch.object(lab, "mongo", return_value=CONTAINER), \
+                 patch.object(lab, "create", side_effect=capture_create), \
+                 patch.object(lab, "cleanup"), \
+                 patch.object(os, "getuid", return_value=0), \
+                 patch.object(os, "getgid", return_value=0), \
+                 patch.object(os, "chown") as mock_chown:
+                with self.assertRaisesRegex(RuntimeError, "stop_after_probe_create"):
+                    lab.execute()
+
+            self.assertEqual(len(created), 1)
+            role, args = created[0]
+            self.assertEqual(role, "probe")
+            self.assertIn("--cap-drop=ALL", args)
+            self.assertIn("--security-opt=no-new-privileges", args)
+            user_idx = args.index("--user")
+            self.assertEqual(args[user_idx + 1], f"{oci.PROBE_UID}:{oci.PROBE_GID}")
+            mock_chown.assert_called_once()
+            self.assertEqual(mock_chown.call_args.args[1:], (oci.PROBE_UID, oci.PROBE_GID))
 
     def test_rejects_tags_non_arm64_and_unexpected_user(self):
         for value in ("image:latest", "sha256:abc", IMAGE + "0"):

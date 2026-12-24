@@ -53,6 +53,10 @@ reject 'missing MongoDB suite' "${check[@]}"
 suite MongoAuthSessionRepositoryIntegrationTest 16
 reject 'TEST_REPORT=FAIL' "${check[@]}"
 suite MongoAuthSessionRepositoryIntegrationTest 17
+reject 'missing MongoDB suite' "${check[@]}"
+suite MongoSchemaMigrationRunnerIntegrationTest 7
+reject 'TEST_REPORT=FAIL' "${check[@]}"
+suite MongoSchemaMigrationRunnerIntegrationTest 8
 "${check[@]}" >/dev/null
 
 # A different suite cannot make up for a missing report or a partial run.
