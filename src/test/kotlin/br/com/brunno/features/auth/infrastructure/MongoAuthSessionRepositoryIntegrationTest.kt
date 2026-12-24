@@ -559,6 +559,41 @@ class MongoAuthSessionRepositoryIntegrationTest {
         assertEquals("198.51.100.7", preserved.ipAddress)
     }
 
+    @Test
+    fun `findStateById returns lightweight projection for active revoked and missing sessions`() {
+        assertNull(repository.findStateById(UUID.randomUUID()))
+
+        val session = repository.create(newSession(hashA, absoluteTtlSeconds = 3600, idleTtlSeconds = 600))
+        val activeState = checkNotNull(repository.findStateById(session.id))
+        assertEquals(session.id, activeState.id)
+        assertEquals(userId, activeState.userId)
+        assertEquals(AuthSessionStatus.ACTIVE, activeState.status)
+        assertTrue(activeState.isActiveAt(now.plusSeconds(10)))
+
+        assertTrue(repository.revokeIfActive(session.id, now.plusSeconds(15)))
+        val revokedState = checkNotNull(repository.findStateById(session.id))
+        assertEquals(AuthSessionStatus.REVOKED, revokedState.status)
+        assertTrue(!revokedState.isActiveAt(now.plusSeconds(20)))
+
+        val expired = repository.create(newSession(hashB, absoluteTtlSeconds = 3600, idleTtlSeconds = 10))
+        val expiredState = checkNotNull(repository.findStateById(expired.id))
+        assertTrue(!expiredState.isActiveAt(now.plusSeconds(15)))
+
+        val corruptedId = UUID.randomUUID()
+        sessions().insertOne(
+            Document("_id", corruptedId.toString())
+                .append("userId", userId.toString())
+                .append("status", "UNKNOWN_STATUS")
+                .append("absoluteExpiresAt", Date.from(now.plusSeconds(60)))
+                .append("idleExpiresAt", Date.from(now.plusSeconds(60))),
+        )
+        try {
+            assertThrows(IllegalArgumentException::class.java) { repository.findStateById(corruptedId) }
+        } finally {
+            sessions().deleteOne(Document("_id", corruptedId.toString()))
+        }
+    }
+
     private fun newSession(
         currentHash: String,
         absoluteTtlSeconds: Long = 60,

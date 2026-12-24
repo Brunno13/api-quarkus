@@ -123,8 +123,9 @@ class AuthSessionResource(
         summary = "Log out of the current session",
         description =
             "Revokes the session identified by the access token sid claim. Idempotent: revoking an " +
-                "already revoked session succeeds. Access tokens already issued keep their remaining " +
-                "validity subject to verifier clock skew. Further refreshes are rejected.",
+                "already revoked session succeeds after confirming persistence. Once revoked, all other " +
+                "protected endpoints immediately reject the session with 401 (SESSION_REVOKED) and " +
+                "further refreshes fail with 401.",
     )
     @APIResponse(
         responseCode = "204",
@@ -168,12 +169,14 @@ class AuthSessionResource(
     )
     @APIResponse(
         responseCode = "401",
-        description = "Missing or invalid access token. Authentication failures can have an empty body.",
+        description =
+            "Missing, invalid or revoked session access token (returns code=SESSION_REVOKED when the " +
+                "persisted session is inactive or absent).",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
         responseCode = "404",
-        description = "Session not found, inactive, or owned by another user",
+        description = "User account not found",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
@@ -203,7 +206,7 @@ class AuthSessionResource(
     )
     @APIResponse(
         responseCode = "401",
-        description = "Missing or invalid access token",
+        description = "Missing, invalid or revoked session access token (code=SESSION_REVOKED)",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
@@ -242,7 +245,7 @@ class AuthSessionResource(
     )
     @APIResponse(
         responseCode = "401",
-        description = "Missing or invalid access token",
+        description = "Missing, invalid or revoked session access token (code=SESSION_REVOKED)",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
@@ -284,7 +287,7 @@ class AuthSessionResource(
     )
     @APIResponse(
         responseCode = "401",
-        description = "Authentication required",
+        description = "Authentication required or session revoked (code=SESSION_REVOKED)",
     )
     @APIResponse(
         responseCode = "404",

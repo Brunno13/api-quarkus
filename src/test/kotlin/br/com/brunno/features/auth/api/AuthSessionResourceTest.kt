@@ -395,7 +395,20 @@ class AuthSessionResourceTest {
             .`when`()
             .get("/auth/session")
             .then()
-            .statusCode(404)
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .header("Cache-Control", equalTo("no-store"))
+            .header("Pragma", equalTo("no-cache"))
+            .body(
+                "title",
+                equalTo("Unauthorized"),
+                "status",
+                equalTo(401),
+                "code",
+                equalTo("SESSION_REVOKED"),
+                "detail",
+                equalTo("Session is no longer active"),
+            )
     }
 
     @Test
@@ -423,7 +436,9 @@ class AuthSessionResourceTest {
             .`when`()
             .get("/auth/session")
             .then()
-            .statusCode(404)
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .body("code", equalTo("SESSION_REVOKED"))
     }
 
     @Test

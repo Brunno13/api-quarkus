@@ -10,6 +10,7 @@ import io.quarkus.test.junit.QuarkusTest
 import io.quarkus.test.junit.TestProfile
 import io.restassured.RestAssured.given
 import jakarta.inject.Inject
+import org.hamcrest.Matchers.equalTo
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -128,7 +129,7 @@ class ActiveSessionsResourceTest {
     }
 
     @Test
-    fun `retrying self revocation returns 204 and listing afterwards returns 404`() {
+    fun `retrying self revocation returns 204 and listing afterwards returns 401 session revoked`() {
         val current = seedActive(rawToken)
         val token = jwtFor(user.id, current.id)
 
@@ -158,9 +159,73 @@ class ActiveSessionsResourceTest {
             .`when`()
             .get("/auth/sessions")
             .then()
-            .statusCode(404)
-            .header("Cache-Control", "private, no-store")
-            .header("Pragma", "no-cache")
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .header("Cache-Control", equalTo("no-store"))
+            .header("Pragma", equalTo("no-cache"))
+            .body("code", equalTo("SESSION_REVOKED"))
+    }
+
+    @Test
+    fun `revoked session is blocked with 401 before RBAC and profile resources`() {
+        val current = seedActive(rawToken)
+        val token = jwtFor(user.id, current.id)
+        sessions.revokeIfActive(current.id, now)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .get("/users/${user.id}")
+            .then()
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .body("code", equalTo("SESSION_REVOKED"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .accept("application/json")
+            .`when`()
+            .get("/profile/me")
+            .then()
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .body("code", equalTo("SESSION_REVOKED"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("application/json")
+            .body("""{"name":"Should Not Persist"}""")
+            .`when`()
+            .put("/profile/me")
+            .then()
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .body("code", equalTo("SESSION_REVOKED"))
+
+        assertEquals(user.name, users.findById(user.id)?.name)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .multiPart("file", "avatar.png", byteArrayOf(1, 2, 3, 4), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(401)
+            .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+            .body("code", equalTo("SESSION_REVOKED"))
+
+        // Public routes must not be locked out if a client still sends a stale Bearer header.
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .get("/status")
+            .then()
+            .statusCode(200)
     }
 
     @Test
@@ -201,8 +266,9 @@ class ActiveSessionsResourceTest {
             .delete("/auth/sessions/not-a-uuid")
             .then()
             .statusCode(401)
-            .header("Cache-Control", "private, no-store")
+            .header("Cache-Control", "no-store")
             .header("Pragma", "no-cache")
+            .body("code", equalTo("SESSION_REVOKED"))
 
         for (badValue in listOf("yes", "1", "TRUE", "invalid")) {
             given()

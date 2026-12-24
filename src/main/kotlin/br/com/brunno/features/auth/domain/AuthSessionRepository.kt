@@ -13,6 +13,21 @@ interface AuthSessionRepository {
 
     fun findById(id: UUID): AuthSession?
 
+    /**
+     * Lightweight lookup returning only ownership, status and expiration fields
+     * (never loading token hash history). Used for per-request active-session checks.
+     */
+    fun findStateById(id: UUID): AuthSessionState? =
+        findById(id)?.let {
+            AuthSessionState(
+                id = it.id,
+                userId = it.userId,
+                status = it.status,
+                absoluteExpiresAt = it.absoluteExpiresAt,
+                idleExpiresAt = it.idleExpiresAt,
+            )
+        }
+
     /** Finds active (non-revoked, non-expired at [now]) sessions owned by [userId], newest activity first. */
     fun findActiveByUserId(
         userId: UUID,

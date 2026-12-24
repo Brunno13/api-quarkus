@@ -211,7 +211,11 @@ class AqkHttpE2e {
         var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         check(response.headers().allValues("Set-Cookie").isEmpty());
         if (path.startsWith("/auth/sessions") || path.startsWith("/auth/password")) {
-            checkPrivateNoStore(response);
+            if (response.statusCode() == 401 && response.body().contains("SESSION_REVOKED")) {
+                checkNoStore(response);
+            } else {
+                checkPrivateNoStore(response);
+            }
         } else if (path.startsWith("/auth/")) {
             checkNoStore(response);
         }
@@ -322,6 +326,19 @@ class AqkHttpE2e {
         check(json(response, code).equals(JSON.valueToTree(Map.of("title", title, "status", code, "detail", detail))));
     }
 
+    static void sessionRevoked(HttpResponse<String> response) throws Exception {
+        check(response.statusCode() == 401);
+        var headers = response.headers();
+        check(headers.allValues("WWW-Authenticate").equals(List.of("Bearer error=\"invalid_token\""))
+                && headers.allValues("Cache-Control").equals(List.of("no-store"))
+                && headers.allValues("Pragma").equals(List.of("no-cache")));
+        check(json(response, 401).equals(JSON.valueToTree(Map.of(
+                "title", "Unauthorized",
+                "status", 401,
+                "code", "SESSION_REVOKED",
+                "detail", "Session is no longer active"))));
+    }
+
     static void resetDisposableLimiter(MongoDatabase db, String prefix) {
         if ("AQK8".equals(prefix)) {
             db.getCollection("login_rate_limit_windows").deleteMany(new Document());
@@ -414,7 +431,7 @@ class AqkHttpE2e {
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", refresh2)), null),
                 401, "Unauthorized", "Invalid refresh token");
 
-        errorBody(request("/auth/session", null, rotatedJwt), 404, "Not Found", "Session not found");
+        sessionRevoked(request("/auth/session", null, rotatedJwt));
 
         // Prove logout independently of replay containment using an active session.
         phase = "session-logout";
@@ -429,12 +446,24 @@ class AqkHttpE2e {
         check(logoutAgain.statusCode() == 204);
 
         phase = "session-after-logout";
-        errorBody(request("/auth/session", null, activeJwt), 404, "Not Found", "Session not found");
+        sessionRevoked(request("/auth/session", null, activeJwt));
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", activeRefresh)), null),
                 401, "Unauthorized", "Invalid refresh token");
 
-        // RBAC still sees a valid USER principal (403). A rejected JWT would yield 401.
-        check(request("/users/" + sessionAccount.id(), null, activeJwt).statusCode() == 403);
+        // AQK-26: revoked sessions are rejected with 401 SESSION_REVOKED before RBAC (403) and profile resources.
+        sessionRevoked(request("/users/" + sessionAccount.id(), null, activeJwt));
+        sessionRevoked(sendMethod("GET", "/profile/me", null, activeJwt));
+        sessionRevoked(sendMethod("PUT", "/profile/me", JSON.writeValueAsString(Map.of("name", "Blocked")), activeJwt));
+        sessionRevoked(sendMethod("GET", "/auth/sessions", null, activeJwt));
+        sessionRevoked(sendMethod("DELETE", "/auth/sessions", null, activeJwt));
+        sessionRevoked(sendMethod("PUT", "/auth/password",
+                JSON.writeValueAsString(Map.of("currentPassword", sessionAccount.password(), "newPassword", "Blocked-Pass-123456")),
+                activeJwt));
+        // Confirm the rejected PUT /profile/me did not modify the stored user name.
+        var storedUser = db.getCollection("users").find(new Document("_id", sessionAccount.id())).first();
+        check(storedUser != null && "USER".equals(storedUser.getString("name")));
+        // Public routes remain accessible even if a client sends a stale Bearer token.
+        check(request("/status", null, activeJwt).statusCode() == 200);
 
         phase = "session-malformed";
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", "short")), null),
@@ -489,7 +518,7 @@ class AqkHttpE2e {
         resetDisposableLimiter(db, prefix);
         // Attempt 1/2 in the new budget: update password and revoke other active sessions.
         check(sendMethod("PUT", "/auth/password", changePayload, firstJwt).statusCode() == 204);
-        errorBody(request("/auth/session", null, extraJwt), 404, "Not Found", "Session not found");
+        sessionRevoked(request("/auth/session", null, extraJwt));
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", extraRefresh)), null),
                 401, "Unauthorized", "Invalid refresh token");
         check(request("/auth/session", null, firstJwt).statusCode() == 200);
@@ -502,7 +531,7 @@ class AqkHttpE2e {
                 "currentPassword", newPassword, "newPassword", sessionAccount.password()));
         check(sendMethod("PUT", "/auth/password", restorePayload, firstJwt).statusCode() == 204);
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, firstJwt).statusCode() == 204);
-        errorBody(request("/auth/session", null, firstJwt), 404, "Not Found", "Session not found");
+        sessionRevoked(request("/auth/session", null, firstJwt));
 
         System.out.println(prefix + "_HTTP_SESSIONS=PASS");
     }
@@ -582,6 +611,7 @@ class AqkHttpE2e {
                 admin.email(), user.email(), sessionAccount.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
                 "Login processing failed", "Session processing failed", "Password change failed",
+                "Active session check failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
         }

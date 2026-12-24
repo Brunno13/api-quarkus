@@ -70,12 +70,13 @@ class ChangePasswordResource(
     )
     @APIResponse(
         responseCode = "401",
-        description = "Invalid current password or access token",
+        description =
+            "Invalid current password, missing/invalid access token or revoked session (code=SESSION_REVOKED)",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
         responseCode = "404",
-        description = "Current session inactive or credential not found",
+        description = "User or credential not found",
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(
