@@ -2,9 +2,9 @@
 
 Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Designed to be forked into independent production projects, with a feature-first modular monolith, clear architecture boundaries, environment-based configuration, and an incremental quality and security strategy.
 
-> **Stable release `v1.1.0` (December 2026)** includes the Java 21 fast-jar and two `linux/arm64` OCI images, one running on the JVM and one built with Quarkus Native Image. Both images passed authentication and recovery checks on physical ARM64 hardware. The release promoted the verified candidates without rebuilding them.
+> **Current target version: `1.6.0` (December 2026)** — latest published stable release deployed in production is **`v1.5.0`** (Java 21 fast-jar and two `linux/arm64` OCI images: JVM and Quarkus Native Image, delivered automatically via protected version tag). The upcoming `1.6.0` release adds centralized active-session enforcement (`401 SESSION_REVOKED`, AQK-26), automatic versioned MongoDB migrations on `prod` startup (AQK-25), and reduced worker rebuild scope on the build host.
 >
-> **Production validation** — The verified `v1.1.0` Native ARM64 image runs by digest in a private reference production deployment. Persistent MongoDB storage, TLS, external secrets, authenticated HTTP flows and operational monitoring have been validated. The JVM image was also validated as a fallback, including rollback to Native. Definitive backups and full disaster recovery remain outstanding.
+> **Production validation** — The private reference production deployment runs the verified `v1.5.0` Native ARM64 image by digest (`v1.1.0` established the initial AQK-10 baseline). Persistent MongoDB storage, TLS, external secrets, authenticated HTTP flows, self-profile/avatars, device session management, password change, and operational monitoring have been validated. Definitive backups and full disaster recovery remain outstanding.
 >
 > **CI and deployment** — Woodpecker reports nine individual workflows and a [quality summary](#coverage--quality-gates) on pull requests and pushes to `main`. Production deployment requires separate configuration and approval. Forks must configure their own runner, publisher and branch protection.
 
@@ -69,8 +69,8 @@ Reusable **Kotlin + Quarkus REST API starter** for mobile and web backends. Desi
 #### Planned delivery phases
 
 - [x] **AQK-11 — API + Flutter authentication (2.22):** Completed. The Flutter app uses the API for login and session management.
-- [x] **AQK-12 — Account, profile and avatar (2.23):** Backend implementation completed. Authenticated users can edit their names and manage private PNG avatars. Flutter integration is tracked separately.
-- [ ] **AQK-13 — Devices and sessions (2.24):** Implement device-aware session management, session listing and revocation of one or all sessions. Define the effect of revocation on existing access JWTs and validate revoked refresh tokens and replay.
+- [x] **AQK-12 — Account, profile and avatar (2.23):** Completed (`v1.3.0`). Authenticated users can edit their names and manage private PNG avatars via Garage S3.
+- [x] **AQK-13 — Devices and sessions (2.24):** Completed (`v1.5.0`). Implemented device-aware session management, session listing (`GET /auth/sessions`), individual and bulk revocation (`DELETE /auth/sessions/{id}`, `DELETE /auth/sessions`), password change (`PUT /auth/password`), and `V004` compound index. Immediate access-JWT revocation across all protected endpoints (`401 SESSION_REVOKED`) was added in AQK-26 for `1.6.0`.
 - [ ] **AQK-14 — End-to-end reusable templates (2.25):** Validate the integrated API and Flutter templates, including fork identity, authentication, profile management, OpenAPI contracts, CI/CD and deployment.
 
 #### Outstanding improvements and operational follow-ups
@@ -105,7 +105,7 @@ These items are not additional authorized delivery phases or a prescribed implem
 | Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | External-key startup checks, one-time ADMIN bootstrap, persisted login, RS256 issuance and RBAC validated; staged RSA rotation supported, production rotation rehearsal pending |
 | Login protection | MongoDB fixed-window rate limiting, atomic counters, TTL, HMAC-SHA256, HTTP 429 | Isolated E2E and deployed identity/origin quotas, TTL and forged-header resistance validated; scheduled HMAC rotation supported, production rotation rehearsal pending |
 | Observability | SmallRye Health, JSON logging, external monitoring | Health/liveness/readiness and restricted access logging validated in private production; advanced observability and alert-delivery validation remain open |
-| Testing | JUnit 5, Quarkus Test, REST Assured, test-security, ArchUnit 1.5.1, JaCoCo | Database-independent checks, separate MongoDB integration suites and three Native HTTP smoke tests passed for `v1.1.0` |
+| Testing | JUnit 5, Quarkus Test, REST Assured, test-security, ArchUnit 1.5.1, JaCoCo | Database-independent checks, seven MongoDB integration suites (`52` tests), HTTP E2E and ARM64 OCI E2E validated on every release tag |
 | Quality & Security | Spotless 8.10.4 / ktlint 1.8.0, Detekt, ArchUnit, PMD CPD 7.29.0, JaCoCo, Gitleaks, OpenGrep, Trivy | Ten required PR checks, including the consolidated result |
 | Native Image | Mandrel 25, Quarkus UBI9 Micro | JVM-free runtime validated on physical Linux ARM64 and deployed in private production. Native x86-64 is planned. |
 | CI/CD & Delivery | Self-hosted Woodpecker CI, Docker / OCI | Candidate retention and protected-tag promotion verified for the JVM archive and both ARM64 images |
@@ -136,6 +136,7 @@ src/main/kotlin/br/com/brunno/
 └── shared/
     ├── health/             # Shared operational endpoints
     ├── http/               # Startup validation of proxy trust and CORS settings
+    ├── persistence/        # Automatic versioned MongoDB migrations and lease lock
     └── error/              # HTTP error response and exception mapping
 
 db/
@@ -282,6 +283,7 @@ The `prod` resource accepts `POST /auth/login` with `email` and `password`, rese
 |---|---|
 | `MONGODB_URI` | Required by `%prod.quarkus.mongodb.connection-string` |
 | `MONGODB_DATABASE` | MongoDB database name; explicitly set for production (a local default exists) |
+| `APP_DB_MIGRATIONS_AUTO_APPLY` | Runs built-in versioned MongoDB migrations (`V001`–`V004`) under an exclusive lock (`schema_migrations_lock`) on `prod` startup before serving traffic; defaults to `true` in `prod` and `false` in `dev`/`test`. Fails closed on any conflict or invalid data. |
 | `JWT_PUBLIC_KEY_LOCATION` | Absolute file path or `file:` URI to the active RSA X.509 `BEGIN PUBLIC KEY` PEM |
 | `JWT_SECONDARY_PUBLIC_KEY_LOCATION` | Optional absolute path or `file:` URI to a distinct RSA public PEM during rotation |
 | `JWT_ISSUER` | Required issuer in `prod`, shared by JWT signing and verification |
@@ -300,7 +302,7 @@ Keys must be RSA **2048 bits or stronger** (3072 recommended). Mount the PEM fil
 
 When `app.auth.sessions.enabled=true` (`prod`), `ActiveSessionIdentityAugmentor` validates that the access token's `sid` session is still active in MongoDB (lightweight projection without `usedTokenHashes`, no in-memory cache, fail-closed) before `@RolesAllowed`, multipart parsing and any resource method. Revoked, expired or missing sessions immediately return a standardized `401 Unauthorized` with `WWW-Authenticate: Bearer error="invalid_token"`, `Cache-Control: no-store`, `Pragma: no-cache`, and `"code": "SESSION_REVOKED"` (except `POST /auth/logout` and self-revocation, which remain idempotent `204` after confirming revocation in storage).
 
-Apply V001, V002, V003 and V004 in order before enabling traffic. Keep `auth_session_indexes.js` beside V003. V003, V004 and CI check session index definitions before accepting the schema. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index; V004 adds the compound `{ userId: 1, status: 1, lastUsedAt: -1 }` index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry, shared rate-limit, cross-collection write and compatibility rules.
+In `prod`, the API automatically applies and verifies versioned MongoDB migrations (`V001`–`V004`) at startup under an exclusive distributed lock (`schema_migrations_lock`) before serving traffic (`APP_DB_MIGRATIONS_AUTO_APPLY=true` by default in `prod`, `false` in `dev`/`test`), failing closed on any schema conflict or invalid document. The built-in Kotlin runner shares the same `schema_migrations` collection and version IDs with the offline `db/migrations/V00*.js` scripts (which remain maintained for offline administrative runs, auditing and CI validation). Keep `auth_session_indexes.js` beside V003. Investigate conflicts manually and preserve existing documents. The production build enables `app.auth.sessions.enabled` at build time. Keep it enabled for persisted login. V003 creates the current and used hash indexes and an absolute expiry TTL index; V004 adds the compound `{ userId: 1, status: 1, lastUsedAt: -1 }` index. See the [token lifecycle contract](docs/token-lifecycle.md) for retry, expiry, shared rate-limit, cross-collection write and compatibility rules.
 
 #### JWT cutover and RSA key rotation
 
@@ -497,7 +499,7 @@ An isolated **MongoDB 8.0.32 + Java 21 JVM** run validated the production resour
 
 In the earlier phase 2.13 E2E, the ADMIN Bearer token used for setup was generated by the test, not obtained through an ADMIN credential login. The later phase 2.14 bootstrap E2E independently verified **persisted ADMIN login** and ADMIN JWT authorization with a disposable MongoDB database. In phase 2.15, separate negative and positive private-network E2E runs validated production MongoDB rate limiting, `401`/`429`, `Retry-After`, real ADMIN JWT/RBAC and guarded disposable database cleanup. These runs are **not** part of Gradle's default `check` task and do not certify managed key rotation or a public deployment. Test databases and temporary keys were cleaned up as applicable.
 
-### Private production acceptance (`v1.1.0`)
+### Private production acceptance (initial `v1.1.0` baseline)
 
 The private reference deployment reused the official Native ARM64 image without rebuilding. The following operational checks were performed separately from CI and the disposable laboratories:
 
@@ -533,6 +535,7 @@ export MONGODB_DATABASE='api_quarkus_it_users'
 mongosh --norc --nodb --quiet --file db/migrations/V001__users_email_unique.js &&
   mongosh --norc --nodb --quiet --file db/migrations/V002__user_credentials.js &&
   mongosh --norc --nodb --quiet --file db/migrations/V003__auth_sessions.js &&
+  mongosh --norc --nodb --quiet --file db/migrations/V004__auth_sessions_user_index.js &&
   bash ./gradlew mongoIntegrationTest --no-build-cache --console=plain
 ```
 
@@ -554,9 +557,9 @@ provide an isolated workflow network. The service stores data in its container l
 Woodpecker owns service teardown, including on failure and cancellation.
 
 The preparation step checks readiness, the pipeline-specific data path and the absence
-of application databases before applying V001, V002 and V003 twice. The Java 21 step runs
+of application databases before applying all sequential versioned migrations (`V001`–`V004+`) twice. The Java 21 step runs
 the integration task from a clean build and validates fresh JUnit XML. The baseline
-is six suites and 44 tests, including 17 session repository tests. Each suite must meet its own minimum with no failures,
+is seven suites and 52 tests, including 17 session repository tests and 8 automatic migration runner tests. Each suite must meet its own minimum with no failures,
 errors or skips. Update the suite inventory and fixtures together when coverage changes.
 Run `bash scripts/ci/aqk8_mongodb_selftest.sh` to check input guards and synthetic XML
 without a database. The integration workflow runs separately from `check` and HTTP E2E.
@@ -727,7 +730,7 @@ identify which runtime served the requests.
 
 **Planned native x86-64:** A dedicated **Linux x86-64 (`linux/amd64`) Native Image build and runtime target** is part of the longer-term release roadmap. It has **not been implemented or tested**; compiler selection, build validation, and image publication will be addressed in the final project phases, without changing the currently validated ARM64 path.
 
-### E. ARM64 validation for `v1.1.0`
+### E. ARM64 validation (initial `v1.1.0` baseline)
 
 All three [StatusResourceIT](src/native-test/kotlin/br/com/brunno/shared/health/StatusResourceIT.kt) cases passed against the running Native candidate under QEMU. They checked `/status`, `/q/health` and `/q/health/ready` without recompiling the executable.
 
@@ -897,10 +900,10 @@ For offline publication checks, run `python3 -B scripts/ci/test_aqk8_release.py`
 
 ### Production deployment and runtime operations
 
-The reference deployment uses the published `v1.1.0` Native ARM64 image and retains the JVM image as an alternative runtime. The following practices apply to each independent fork; no specific hosting provider or secret manager is required.
+The reference deployment runs the latest published Native ARM64 image by digest (`v1.5.0` at the time of writing; `v1.1.0` established the initial AQK-10 baseline) and retains the JVM image as an alternative runtime. The following practices apply to each independent fork; no specific hosting provider or secret manager is required.
 
 1. Verify the approved release, image manifest digest and target architecture. Deploy the exact retained image by digest; do not rebuild it for deployment. Keep publication and deployment approvals separate.
-2. Provision authenticated, persistent MongoDB storage and a least-privilege application account. Apply and verify versioned migrations before first use; use the separate first-ADMIN CLI only on a verified uninitialized database.
+2. Provision authenticated, persistent MongoDB storage and a least-privilege application account. On `prod` startup, the API automatically verifies and applies pending versioned migrations (`V001`–`V004`) under an exclusive lease lock (`schema_migrations_lock`) before serving traffic (`APP_DB_MIGRATIONS_AUTO_APPLY=true`). Use the separate first-ADMIN CLI only on a verified uninitialized database.
 3. Supply runtime settings and key material through protected external secrets. Verify the effective UID/GID and file permissions of each image. The validated release uses UID 1001 for Native and UID 185 for JVM; adapt private secret ownership when changing runtimes rather than modifying the images or broadening access. Recheck these identities on future releases.
 4. Use TLS, restricted backend access, explicitly trusted proxies and safe logging. Validate health/readiness and authenticated endpoints from the intended client network; configure external monitoring and verify alert delivery independently.
 5. Protect backups with encryption, retention and independent copies. Rehearse restores in isolated environments. An application-database restore alone does not restore database accounts, runtime secrets or the entire deployment; maintain a complete disaster-recovery procedure.
