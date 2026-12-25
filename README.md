@@ -892,7 +892,7 @@ The [JVM package guide](docs/jvm-publication.md) and [ARM64 publication guide](d
 | --- | --- |
 | Pull request to `main` | Build and verify the JVM archive, compile the Native smoke tests and run offline publication checks without Docker socket or registry credentials. |
 | Push to protected `main` | Run all ten gates including disposable `http-e2e-prod` on the extracted fast-jar. No Native/OCI build, Docker socket, candidate retention or registry credentials. |
-| Protected version tag | Verify the protected `main` tip, 10/10 push checks, tag policy and dynamic version floor; build and test the JVM archive and both ARM64 images in E2E/QEMU; publish all three deliverables directly and print the Portainer `image:` reference. |
+| Protected version tag | Verify the protected `main` tip, 10/10 push checks, tag policy and dynamic version floor; build and test the JVM archive and both ARM64 images in E2E/QEMU; publish all three deliverables directly, print the Portainer `image:` reference, create idempotent Gitea/GitHub releases (with tag-only GitHub mirror and redacted private hostname) and send Gotify `started`/`finished`/`failed` notifications. |
 
 For example, for `v1.2.3`, the stable package version and both OCI tags are `1.2.3`. Verify each delivery independently. Publication is not atomic across the three artifacts. Deployment is a separate manual operation.
 

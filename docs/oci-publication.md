@@ -147,6 +147,33 @@ image: <registry>/<owner>/<imageName>-native@sha256:<native-manifest-hash>
 Deployment stays a separate manual action: copy the printed `image:` line into
 your stack definition and verify runtime health after rollout.
 
+### Gitea/GitHub Releases, GitHub push-mirror and Gotify notifications (AQK-27)
+
+On protected `refs/tags/v*` pipelines, separate post-publication steps run on
+`python:3.13-bookworm` (`pull: false`, without modifying `aqk-oci-worker:2.20`
+or `aqk-release-publisher:2.20` and without exposing their tokens to PRs, `main`
+pushes, the worker or the registry publisher):
+
+- **Gotify notifications (`scripts/ci/aqk27_notify_gotify.py`):** best-effort
+  notifications using `gotify_token` via the `X-Gotify-Key` header (never in the
+  URL query string), with the standardized `started` (yellow), `finished`
+  (green) and `failed` (red) trigger phrases.
+- **Gitea Release (`gitea-release`):** uses `gitea_token` to create or update
+  the idempotent Gitea Release for `v<version>`, attaching the three verified
+  Generic JVM files (`api-quarkus-<version>-jvm.tar.gz`, `.sha256`, `.json`) and
+  recording the digests and Portainer reference for `api-quarkus`,
+  `api-quarkus-native` and `api-quarkus-jvm`.
+- **GitHub push-mirror and Release (`github-mirror`, `github-release`):** uses
+  `github_token` (only on `tag` events) to push `main` (fast-forward, ephemeral
+  in-memory auth header) and `v<version>`, then creates or updates the public
+  GitHub Release with the changelog, the three attached JVM files and the
+  digests of all three packages — omitting the private forge hostname.
+
+Forks without `gotify_token`, `gitea_token` or `github_token` skip these
+optional steps cleanly. Forks that enable `github_token` or `gotify_token`
+should set `GITHUB_REPO` in `.woodpecker/build-jvm.yml` and `GOTIFY_URL` to
+their own infrastructure endpoints.
+
 ### Optional physical ARM64 acceptance
 
 Physical ARM64 validation on target hardware is no longer a blocking gate for

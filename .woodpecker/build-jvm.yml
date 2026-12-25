@@ -34,6 +34,18 @@ services:
         exec gosu mongodb mongod --bind_ip_all --dbpath /tmp/aqk-e2e-${CI_PIPELINE_NUMBER} --logpath /tmp/aqk-e2e.log
 
 steps:
+  - name: notify-start-release
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    image: python:3.13-bookworm
+    pull: false
+    environment:
+      GOTIFY_TOKEN:
+        from_secret: gotify_token
+    commands:
+      - python3 -B scripts/ci/aqk27_notify_gotify.py start
+
   - name: build-fast-jar
     when:
       - event: [pull_request, push]
@@ -67,6 +79,7 @@ steps:
       - python3 -B scripts/ci/test_aqk9_oci_e2e.py
       - python3 -B scripts/ci/test_aqk9_release.py
       - python3 -B scripts/ci/test_aqk9_worker.py
+      - python3 -B scripts/ci/test_aqk27_release.py
       - python3 -B scripts/ci/aqk8_jvm.py
 
   - name: prepare-http-e2e
@@ -139,3 +152,67 @@ steps:
         from_secret: gitea_registry_token
       protection_read:
         from_secret: aqk_tag_policy_read
+
+  - name: gitea-release
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      GITEA_TOKEN:
+        from_secret: gitea_token
+    commands:
+      - python3 -B scripts/ci/aqk27_release_publish.py gitea-release
+
+  - name: github-mirror
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      GITHUB_REPO: Brunno13/api-quarkus
+      GITHUB_TOKEN:
+        from_secret: github_token
+    commands:
+      - python3 -B scripts/ci/aqk27_release_publish.py github-mirror
+
+  - name: github-release
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      GITHUB_REPO: Brunno13/api-quarkus
+      GITHUB_TOKEN:
+        from_secret: github_token
+    commands:
+      - python3 -B scripts/ci/aqk27_release_publish.py github-release
+
+  - name: notify-success-release
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+        status: [success]
+    environment:
+      GOTIFY_TOKEN:
+        from_secret: gotify_token
+    commands:
+      - python3 -B scripts/ci/aqk27_notify_gotify.py success
+
+  - name: notify-error-release
+    image: python:3.13-bookworm
+    pull: false
+    when:
+      - event: tag
+        ref: refs/tags/v*
+        status: [failure]
+    environment:
+      GOTIFY_TOKEN:
+        from_secret: gotify_token
+    commands:
+      - python3 -B scripts/ci/aqk27_notify_gotify.py failure

@@ -411,7 +411,18 @@ class Contracts(unittest.TestCase):
             self.assertIn("event: push\n        branch: main", steps[step])
             self.assertIn("event: tag\n        ref: refs/tags/v*", steps[step])
             self.assertNotIn("pull_request", steps[step])
-        for step in ("prepare-oci-workspace", "prepare-native-sources", "build-oci-arm64", "publish-release"):
+        for step in (
+            "notify-start-release",
+            "prepare-oci-workspace",
+            "prepare-native-sources",
+            "build-oci-arm64",
+            "publish-release",
+            "gitea-release",
+            "github-mirror",
+            "github-release",
+            "notify-success-release",
+            "notify-error-release",
+        ):
             self.assertIn("event: tag\n        ref: refs/tags/v*", steps[step])
             self.assertNotIn("event: push", steps[step])
             self.assertNotIn("pull_request", steps[step])
@@ -430,11 +441,28 @@ class Contracts(unittest.TestCase):
       - /dev/shm/aqk-oci:/dev/shm/aqk-oci""")
         self.assertEqual(workflow.count("volumes:"), 1)
         self.assertEqual(workflow.count("docker.sock"), 2)
-        self.assertEqual([k for k, v in steps.items() if "from_secret:" in v], ["publish-release"])
+        self.assertEqual(
+            [k for k, v in steps.items() if "from_secret:" in v],
+            [
+                "notify-start-release",
+                "publish-release",
+                "gitea-release",
+                "github-mirror",
+                "github-release",
+                "notify-success-release",
+                "notify-error-release",
+            ],
+        )
         self.assertNotIn("retain_write", steps["publish-release"])
         self.assertIn("release_write:", steps["publish-release"])
         self.assertIn("protection_read:", steps["publish-release"])
+        for secret in ("gotify_token", "gitea_token", "github_token"):
+            self.assertNotIn(secret, steps["publish-release"])
+            self.assertNotIn(secret, steps["build-oci-arm64"])
         self.assertLess(workflow.index("name: build-oci-arm64"), workflow.index("name: publish-release"))
+        self.assertLess(workflow.index("name: publish-release"), workflow.index("name: gitea-release"))
+        self.assertLess(workflow.index("name: gitea-release"), workflow.index("name: github-mirror"))
+        self.assertLess(workflow.index("name: github-mirror"), workflow.index("name: github-release"))
         self.assertEqual(len(list(Path(".woodpecker").glob("*.yml"))), 10)
 
 
