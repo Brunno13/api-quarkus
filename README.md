@@ -187,6 +187,25 @@ Each upload reserves a fresh key in MongoDB before writing to S3. A conditional 
 
 Downloads require HTTP 200 and `image/png`. The client limits image responses to 2 MiB and control or error responses to 16 KiB during receipt. The API revalidates the PNG and checks its length, media type and dimensions against MongoDB before serving it.
 
+#### Avatar change rate limiting (AQK-22)
+
+In `prod`, `PUT /profile/me/avatar` and `DELETE /profile/me/avatar` share a MongoDB-backed fixed-window rate limiter (`avatar_rate_limit_windows` collection with `WriteConcern.JOURNALED` and a TTL index on `expireAt`), completely isolated from `login_rate_limit_windows`. Admission runs **before** reading the uploaded file bytes, running PNG inspection, or contacting S3.
+
+- **Default quotas (`prod`):** **10 mutations / 15 min (`900 s`)** per authenticated account (`sub`) and **40 mutations / 15 min (`900 s`)** per verified client IP (`remoteAddress().hostAddress()`). Origin is checked first, then account (a rejected per-account attempt still consumes its origin slot, matching login rate limiting).
+- **Independent routes:** `GET /profile/me`, `PUT /profile/me`, `GET /profile/me/avatar`, and all `/auth/*` routes do not consume or suffer blocking from this limiter.
+- **Failure policy:** Exceeded quotas return **HTTP 429** with `Retry-After` (seconds until window reset), `Cache-Control: private, no-store`, `Pragma: no-cache`, and a generic JSON error body without altering the current photo or creating pending deletions. Limiter/MongoDB unavailability fails closed with a generic **HTTP 500**.
+- **HMAC pseudonymization:** Supports an optional dedicated key (`APP_USERS_AVATAR_RATE_LIMIT_HMAC_KEY_BASE64`, plus planned rotation `APP_USERS_AVATAR_RATE_LIMIT_NEXT_HMAC_KEY_BASE64` / `APP_USERS_AVATAR_RATE_LIMIT_HMAC_SWITCH_AT`) and falls back automatically to `APP_AUTH_RATE_LIMIT_HMAC_KEY_BASE64` (and its rotation) using the distinct HMAC domain prefix `avatar-v1`.
+
+| Property | Environment variable | Default / validation |
+| --- | --- | --- |
+| `app.users.avatar-rate-limit.user.max-attempts` | `APP_USERS_AVATAR_RATE_LIMIT_USER_MAX_ATTEMPTS` | `10`; positive integer. |
+| `app.users.avatar-rate-limit.user.window-seconds` | `APP_USERS_AVATAR_RATE_LIMIT_USER_WINDOW_SECONDS` | `900`; range `1–86400`. |
+| `app.users.avatar-rate-limit.origin.max-attempts` | `APP_USERS_AVATAR_RATE_LIMIT_ORIGIN_MAX_ATTEMPTS` | `40`; positive integer. |
+| `app.users.avatar-rate-limit.origin.window-seconds` | `APP_USERS_AVATAR_RATE_LIMIT_ORIGIN_WINDOW_SECONDS` | `900`; range `1–86400`. |
+| `app.users.avatar-rate-limit.hmac-key-base64` | `APP_USERS_AVATAR_RATE_LIMIT_HMAC_KEY_BASE64` | Optional dedicated 32–128 byte Base64 key; falls back to `APP_AUTH_RATE_LIMIT_HMAC_KEY_BASE64`. |
+| `app.users.avatar-rate-limit.next-hmac-key-base64` | `APP_USERS_AVATAR_RATE_LIMIT_NEXT_HMAC_KEY_BASE64` | Optional dedicated next key; requires dedicated current key and switch time. |
+| `app.users.avatar-rate-limit.hmac-switch-at` | `APP_USERS_AVATAR_RATE_LIMIT_HMAC_SWITCH_AT` | Optional UTC instant `YYYY-MM-DDTHH:mm:ssZ` for dedicated key rotation. |
+
 **Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with seven JUnit checks (`ARCH000`–`ARCH006`) run by `test` / `check` and therefore by Woodpecker `quality-tests` and `quality-coverage`. These cover required package presence, inward-only domain/application dependencies, isolation from frameworks and persistence, and feature/shared boundaries. Deliberate exceptions preserve the current `auth` → `users.domain` / selected `users.application` contracts and shared exception mappers, without allowing adapter leakage. A controlled domain-framework dependency was rejected by `ARCH002` during CI regression testing; the negative fixture was reverted.
 
 ---

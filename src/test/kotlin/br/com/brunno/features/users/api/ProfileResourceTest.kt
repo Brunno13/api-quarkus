@@ -2,6 +2,7 @@ package br.com.brunno.features.users.api
 
 import br.com.brunno.support.InMemoryAvatarStorage
 import br.com.brunno.support.ProfileApiTestProfile
+import br.com.brunno.support.TestAvatarChangeRateLimiter
 import br.com.brunno.support.TestProfileUserRepository
 import br.com.brunno.support.png
 import io.quarkus.test.junit.QuarkusTest
@@ -22,6 +23,9 @@ class ProfileResourceTest {
 
     @Inject
     lateinit var storage: InMemoryAvatarStorage
+
+    @Inject
+    lateinit var avatarRateLimiter: TestAvatarChangeRateLimiter
 
     @Test
     fun `OpenAPI describes the binary upload download and request limit`() {
@@ -44,6 +48,14 @@ class ProfileResourceTest {
             .assertEquals("binary", upload.at("/properties/file/format").asText())
         org.junit.jupiter.api.Assertions
             .assertTrue(path.at("/put/responses").has("413"))
+        org.junit.jupiter.api.Assertions
+            .assertTrue(path.at("/put/responses").has("429"))
+        org.junit.jupiter.api.Assertions
+            .assertTrue(path.at("/put/responses/429/headers").has("Retry-After"))
+        org.junit.jupiter.api.Assertions
+            .assertTrue(path.at("/delete/responses").has("429"))
+        org.junit.jupiter.api.Assertions
+            .assertTrue(path.at("/delete/responses/429/headers").has("Retry-After"))
         val download = path.at("/get/responses/200/content/image~1png/schema")
         org.junit.jupiter.api.Assertions
             .assertEquals("binary", download.path("format").asText())
@@ -53,6 +65,7 @@ class ProfileResourceTest {
     fun resetState() {
         repository.reset()
         storage.reset()
+        avatarRateLimiter.reset()
     }
 
     private fun tokenFor(id: java.util.UUID): String =
@@ -322,5 +335,211 @@ class ProfileResourceTest {
             .statusCode(200)
             .body("avatar.width", equalTo(5))
             .body("avatar.height", equalTo(6))
+    }
+
+    @Test
+    fun `avatar rate limit rejects excess upload with 429 before storage and preserves current photo`() {
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        val initialBytes = png(2, 2)
+        avatarRateLimiter.limitPerUser(maxAttempts = 1, retryAfterSeconds = 420L)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .multiPart("file", "first.png", initialBytes, "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(200)
+        val putsAfterFirst = storage.putCount()
+
+        given()
+            .auth()
+            .oauth2(token)
+            .multiPart("file", "second.png", png(4, 4), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("420"))
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+            .body("status", equalTo(429))
+            .body("detail", equalTo("Too many avatar change attempts"))
+
+        // Rejected before S3 write; current avatar stays intact.
+        org.junit.jupiter.api.Assertions
+            .assertEquals(putsAfterFirst, storage.putCount())
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.deleteCount())
+
+        // Reads and name updates remain completely independent while avatar mutations are throttled.
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .get("/profile/me")
+            .then()
+            .statusCode(200)
+            .body("avatar.width", equalTo(2))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .get("/profile/me/avatar")
+            .then()
+            .statusCode(200)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("application/json")
+            .body("""{"name":"Allowed While Throttled"}""")
+            .`when`()
+            .put("/profile/me")
+            .then()
+            .statusCode(200)
+            .body("name", equalTo("Allowed While Throttled"))
+    }
+
+    @Test
+    fun `avatar rate limit rejects invalid payload with 429 before PNG inspection`() {
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        avatarRateLimiter.limitPerUser(maxAttempts = 0, retryAfterSeconds = 420L)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .multiPart("file", "bad.txt", "not-a-png".toByteArray(), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("420"))
+            .body("detail", equalTo("Too many avatar change attempts"))
+
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.putCount())
+    }
+
+    @Test
+    fun `avatar rate limit applies to delete and isolates other accounts`() {
+        val selfToken = tokenFor(TestProfileUserRepository.SELF_ID)
+        val otherToken = tokenFor(TestProfileUserRepository.OTHER_ID)
+        val selfBytes = png(3, 3)
+        avatarRateLimiter.limitPerUser(maxAttempts = 1, retryAfterSeconds = 300L)
+
+        given()
+            .auth()
+            .oauth2(selfToken)
+            .multiPart("file", "self.png", selfBytes, "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(200)
+
+        given()
+            .auth()
+            .oauth2(selfToken)
+            .`when`()
+            .delete("/profile/me/avatar")
+            .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("300"))
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+            .body("status", equalTo(429))
+            .body("detail", equalTo("Too many avatar change attempts"))
+
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.deleteCount())
+
+        // Original avatar bytes remain intact after rejected DELETE.
+        val downloaded =
+            given()
+                .auth()
+                .oauth2(selfToken)
+                .`when`()
+                .get("/profile/me/avatar")
+                .then()
+                .statusCode(200)
+                .extract()
+                .asByteArray()
+        org.junit.jupiter.api.Assertions
+            .assertArrayEquals(selfBytes, downloaded)
+
+        // Another account is unaffected.
+        given()
+            .auth()
+            .oauth2(otherToken)
+            .multiPart("file", "other.png", png(4, 4), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(200)
+            .body("avatar.width", equalTo(4))
+    }
+
+    @Test
+    fun `avatar origin rate limit blocks a second account from the same verified IP`() {
+        val selfToken = tokenFor(TestProfileUserRepository.SELF_ID)
+        val otherToken = tokenFor(TestProfileUserRepository.OTHER_ID)
+        avatarRateLimiter.limitPerOrigin(maxAttempts = 1, retryAfterSeconds = 600L)
+
+        given()
+            .auth()
+            .oauth2(selfToken)
+            .multiPart("file", "self.png", png(2, 2), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(200)
+
+        org.junit.jupiter.api.Assertions
+            .assertFalse(avatarRateLimiter.lastClientIp().isNullOrBlank())
+
+        given()
+            .auth()
+            .oauth2(otherToken)
+            .multiPart("file", "other.png", png(3, 3), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("600"))
+            .body("detail", equalTo("Too many avatar change attempts"))
+    }
+
+    @Test
+    fun `avatar rate limiter unavailability fails closed with generic 500`() {
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        avatarRateLimiter.failWith(IllegalStateException("mongodb-secret-internal-error"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .multiPart("file", "fail.png", png(1, 1), "image/png")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(500)
+            .body("status", equalTo(500))
+            .body("detail", equalTo("Profile processing failed"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .delete("/profile/me/avatar")
+            .then()
+            .statusCode(500)
+            .body("status", equalTo(500))
+            .body("detail", equalTo("Profile processing failed"))
+
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.putCount())
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.deleteCount())
     }
 }

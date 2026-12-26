@@ -2,6 +2,9 @@ package br.com.brunno.features.users.api
 
 import br.com.brunno.features.users.api.dto.ProfileResponse
 import br.com.brunno.features.users.api.dto.UpdateProfileRequest
+import br.com.brunno.features.users.application.AvatarChangeRateLimitAdmissionService
+import br.com.brunno.features.users.application.AvatarRateLimitExceededException
+import br.com.brunno.features.users.application.AvatarRateLimitUnavailableException
 import br.com.brunno.features.users.application.GetMyAvatarUseCase
 import br.com.brunno.features.users.application.GetMyProfileUseCase
 import br.com.brunno.features.users.application.InvalidAvatarException
@@ -41,6 +44,7 @@ import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.eclipse.microprofile.openapi.annotations.Operation
 import org.eclipse.microprofile.openapi.annotations.enums.SchemaType
+import org.eclipse.microprofile.openapi.annotations.headers.Header
 import org.eclipse.microprofile.openapi.annotations.media.Content
 import org.eclipse.microprofile.openapi.annotations.media.Schema
 import org.eclipse.microprofile.openapi.annotations.media.SchemaProperty
@@ -103,6 +107,7 @@ class ProfileResource(
     private val replaceAvatarUseCase: ReplaceMyAvatarUseCase,
     private val getAvatarUseCase: GetMyAvatarUseCase,
     private val removeAvatarUseCase: RemoveMyAvatarUseCase,
+    private val avatarRateLimitAdmissionService: AvatarChangeRateLimitAdmissionService,
     private val identity: SecurityIdentity,
 ) {
     @Inject
@@ -164,6 +169,18 @@ class ProfileResource(
         content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
     )
     @APIResponse(responseCode = "413", description = "HTTP request exceeds the configured limit (3 MiB by default)")
+    @APIResponse(
+        responseCode = "429",
+        description = "Avatar upload rate limit exceeded",
+        headers = [
+            Header(
+                name = "Retry-After",
+                description = "Seconds until reset",
+                schema = Schema(type = SchemaType.INTEGER),
+            ),
+        ],
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
     @RequestBody(
         required = true,
         content = [
@@ -182,12 +199,14 @@ class ProfileResource(
     fun uploadAvatar(
         @FormParam("file") file: FileUpload?,
     ): ProfileResponse {
+        val owner = userId()
+        avatarRateLimitAdmissionService.reserve(owner, routingContext.verifiedClientIp())
         val uploaded = file?.uploadedFile() ?: throw InvalidAvatarException("missing file part")
         if (Files.notExists(uploaded) || Files.size(uploaded) !in 1L..ProfileLimits.MAX_AVATAR_BYTES) {
             throw InvalidAvatarException("invalid file size")
         }
         val content = Files.readAllBytes(uploaded)
-        return ProfileResponse.from(replaceAvatarUseCase.execute(userId(), content))
+        return ProfileResponse.from(replaceAvatarUseCase.execute(owner, content))
     }
 
     @GET
@@ -221,8 +240,22 @@ class ProfileResource(
             "Clears the authenticated user's avatar reference. Idempotent: removing when no avatar exists succeeds.",
     )
     @APIResponse(responseCode = "204", description = "Avatar removed")
+    @APIResponse(
+        responseCode = "429",
+        description = "Avatar removal rate limit exceeded",
+        headers = [
+            Header(
+                name = "Retry-After",
+                description = "Seconds until window resets",
+                schema = Schema(type = SchemaType.INTEGER),
+            ),
+        ],
+        content = [Content(schema = Schema(implementation = ApiErrorResponse::class))],
+    )
     fun deleteAvatar(): Response {
-        removeAvatarUseCase.execute(userId())
+        val owner = userId()
+        avatarRateLimitAdmissionService.reserve(owner, routingContext.verifiedClientIp())
+        removeAvatarUseCase.execute(owner)
         return Response.noContent().build()
     }
 
@@ -240,52 +273,30 @@ class ProfileResource(
         // Vert.x can already have ended a chunked upload with 413 before the parser fails.
         val response = routingContext.response()
         if (response.ended()) return Response.status(response.statusCode).build()
-        return when (failure) {
-            is InvalidProfileAccessTokenException -> {
-                errorResponse(Response.Status.UNAUTHORIZED, "Invalid access token")
-            }
+        return mapClientProfileError(failure)
+            ?: when (failure) {
+                is AvatarRateLimitUnavailableException -> {
+                    log.error("Avatar rate-limit check failed")
+                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
+                }
 
-            is ProfileUserNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "User not found")
-            }
+                is AvatarStorageUnavailableException -> {
+                    errorResponse(Response.Status.SERVICE_UNAVAILABLE, "Avatar storage is unavailable")
+                }
 
-            is ProfileAvatarNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "Avatar not found")
-            }
+                is AvatarStorageException -> {
+                    log.error("Avatar storage failed")
+                    failedProcessing()
+                }
 
-            is InvalidAvatarException -> {
-                errorResponse(Response.Status.BAD_REQUEST, "Invalid avatar image")
-            }
+                is UnauthorizedException, is ForbiddenException, is WebApplicationException -> {
+                    httpError(failure)
+                }
 
-            is InvalidProfileNameException -> {
-                errorResponse(Response.Status.BAD_REQUEST, "Invalid profile name")
+                else -> {
+                    failedProcessing()
+                }
             }
-
-            is ProfileConflictException -> {
-                errorResponse(Response.Status.CONFLICT, "Profile was modified concurrently")
-            }
-
-            is AvatarStorageUnavailableException -> {
-                errorResponse(Response.Status.SERVICE_UNAVAILABLE, "Avatar storage is unavailable")
-            }
-
-            is ConstraintViolationException, is MismatchedInputException -> {
-                invalidRequest()
-            }
-
-            is AvatarStorageException -> {
-                log.error("Avatar storage failed")
-                failedProcessing()
-            }
-
-            is UnauthorizedException, is ForbiddenException, is WebApplicationException -> {
-                httpError(failure)
-            }
-
-            else -> {
-                failedProcessing()
-            }
-        }
     }
 
     private fun httpError(failure: Exception): Response =
@@ -340,3 +351,70 @@ class ProfileResource(
         val log: Logger = Logger.getLogger(ProfileResource::class.java)
     }
 }
+
+private fun RoutingContext.verifiedClientIp(): String =
+    request()
+        .remoteAddress()
+        ?.hostAddress()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= AvatarChangeRateLimitAdmissionService.MAX_CLIENT_IP_LENGTH }
+        ?: throw IllegalStateException("Verified client IP is unavailable")
+
+private fun mapClientProfileError(failure: Exception): Response? =
+    when (failure) {
+        is InvalidProfileAccessTokenException -> {
+            jsonErrorResponse(Response.Status.UNAUTHORIZED, "Invalid access token")
+        }
+
+        is ProfileUserNotFoundException -> {
+            jsonErrorResponse(Response.Status.NOT_FOUND, "User not found")
+        }
+
+        is ProfileAvatarNotFoundException -> {
+            jsonErrorResponse(Response.Status.NOT_FOUND, "Avatar not found")
+        }
+
+        is InvalidAvatarException -> {
+            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid avatar image")
+        }
+
+        is InvalidProfileNameException -> {
+            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile name")
+        }
+
+        is ProfileConflictException -> {
+            jsonErrorResponse(Response.Status.CONFLICT, "Profile was modified concurrently")
+        }
+
+        is ConstraintViolationException, is MismatchedInputException -> {
+            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+        }
+
+        is AvatarRateLimitExceededException -> {
+            Response
+                .status(Response.Status.TOO_MANY_REQUESTS)
+                .header("Retry-After", failure.retryAfterSeconds.toString())
+                .type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(
+                    ApiErrorResponse(
+                        Response.Status.TOO_MANY_REQUESTS.reasonPhrase,
+                        Response.Status.TOO_MANY_REQUESTS.statusCode,
+                        "Too many avatar change attempts",
+                    ),
+                ).build()
+        }
+
+        else -> {
+            null
+        }
+    }
+
+private fun jsonErrorResponse(
+    status: Response.Status,
+    detail: String,
+): Response =
+    Response
+        .status(status)
+        .type(MediaType.APPLICATION_JSON_TYPE)
+        .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
+        .build()
