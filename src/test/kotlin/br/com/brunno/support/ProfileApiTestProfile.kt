@@ -57,6 +57,9 @@ class TestProfileUserRepository : UserProfileRepository {
     }
 
     private val users = ConcurrentHashMap<UUID, User>()
+    private val reservations =
+        java.util.concurrent.atomic
+            .AtomicInteger(0)
 
     init {
         reset()
@@ -64,9 +67,12 @@ class TestProfileUserRepository : UserProfileRepository {
 
     fun reset() {
         users.clear()
+        reservations.set(0)
         users[SELF_ID] = SELF
         users[OTHER_ID] = OTHER
     }
+
+    fun reserveCount(): Int = reservations.get()
 
     fun replaceUser(user: User) {
         users[user.id] = user
@@ -94,7 +100,10 @@ class TestProfileUserRepository : UserProfileRepository {
     override fun reserveAvatar(
         id: UUID,
         key: String,
-    ) = true
+    ): Boolean {
+        reservations.incrementAndGet()
+        return true
+    }
 
     override fun retireAvatar(
         id: UUID,

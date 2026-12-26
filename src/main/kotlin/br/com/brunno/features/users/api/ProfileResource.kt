@@ -276,7 +276,10 @@ class ProfileResource(
         return mapClientProfileError(failure)
             ?: when (failure) {
                 is AvatarRateLimitUnavailableException -> {
-                    log.error("Avatar rate-limit check failed")
+                    log.errorf(
+                        "Avatar rate-limit check failed (cause=%s)",
+                        failure.cause?.javaClass?.simpleName ?: "none",
+                    )
                     errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
                 }
 
@@ -285,8 +288,11 @@ class ProfileResource(
                 }
 
                 is AvatarStorageException -> {
-                    log.error("Avatar storage failed")
-                    failedProcessing()
+                    log.errorf(
+                        "Avatar storage failed (cause=%s)",
+                        failure.cause?.javaClass?.simpleName ?: "none",
+                    )
+                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
                 }
 
                 is UnauthorizedException, is ForbiddenException, is WebApplicationException -> {
@@ -294,7 +300,7 @@ class ProfileResource(
                 }
 
                 else -> {
-                    failedProcessing()
+                    failedProcessing(failure)
                 }
             }
     }
@@ -310,30 +316,16 @@ class ProfileResource(
             }
 
             is WebApplicationException -> {
-                when (failure.response.status) {
-                    Response.Status.BAD_REQUEST.statusCode -> {
-                        invalidRequest()
-                    }
-
-                    Response.Status.REQUEST_ENTITY_TOO_LARGE.statusCode -> {
-                        Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
-                    }
-
-                    else -> {
-                        failedProcessing()
-                    }
-                }
+                mapWebApplicationError(failure) ?: failedProcessing(failure)
             }
 
             else -> {
-                failedProcessing()
+                failedProcessing(failure)
             }
         }
 
-    private fun invalidRequest(): Response = errorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
-
-    private fun failedProcessing(): Response {
-        log.error("Profile processing failed")
+    private fun failedProcessing(failure: Exception): Response {
+        log.errorf("Profile processing failed (exception=%s)", failure.javaClass.simpleName)
         return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
     }
 
@@ -390,18 +382,87 @@ private fun mapClientProfileError(failure: Exception): Response? =
             jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
         }
 
-        is AvatarRateLimitExceededException -> {
-            Response
-                .status(Response.Status.TOO_MANY_REQUESTS)
-                .header("Retry-After", failure.retryAfterSeconds.toString())
-                .type(MediaType.APPLICATION_JSON_TYPE)
-                .entity(
-                    ApiErrorResponse(
-                        Response.Status.TOO_MANY_REQUESTS.reasonPhrase,
-                        Response.Status.TOO_MANY_REQUESTS.statusCode,
-                        "Too many avatar change attempts",
-                    ),
-                ).build()
+        else -> {
+            if (isFileTooLargeError(failure)) {
+                Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
+            } else if (isMalformedMultipartError(failure)) {
+                jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+            } else if (failure is AvatarRateLimitExceededException) {
+                Response
+                    .status(Response.Status.TOO_MANY_REQUESTS)
+                    .header("Retry-After", failure.retryAfterSeconds.toString())
+                    .type(MediaType.APPLICATION_JSON_TYPE)
+                    .entity(
+                        ApiErrorResponse(
+                            Response.Status.TOO_MANY_REQUESTS.reasonPhrase,
+                            Response.Status.TOO_MANY_REQUESTS.statusCode,
+                            "Too many avatar change attempts",
+                        ),
+                    ).build()
+            } else {
+                null
+            }
+        }
+    }
+
+private const val MAX_CAUSE_DEPTH = 8
+private const val RESTEASY_MULTIPART_PREFIX = "org.jboss.resteasy.reactive.server.core.multipart."
+private const val NETTY_MULTIPART_PREFIX = "io.netty.handler.codec.http.multipart."
+private const val FILE_TOO_LARGE_CLASS = "${RESTEASY_MULTIPART_PREFIX}MultiPartParserDefinition\$FileTooLargeException"
+private val TRUNCATED_MULTIPART_MESSAGES =
+    setOf(
+        "Connection terminated parsing multipart request",
+        "Connection terminated reading multipart data",
+    )
+
+private fun isFileTooLargeError(failure: Throwable): Boolean =
+    anyInCauseChain(failure) { current -> current.javaClass.name == FILE_TOO_LARGE_CLASS }
+
+private fun isMalformedMultipartError(failure: Throwable): Boolean =
+    anyInCauseChain(failure) { current ->
+        val className = current.javaClass.name
+        val isMultipartException =
+            className.startsWith(NETTY_MULTIPART_PREFIX) ||
+                className.startsWith("${RESTEASY_MULTIPART_PREFIX}MultipartParser$") ||
+                className == "org.jboss.resteasy.reactive.server.multipart.MultipartPartReadingException"
+        val isTruncatedMultipartIo = current is java.io.IOException && current.message in TRUNCATED_MULTIPART_MESSAGES
+        isMultipartException || isTruncatedMultipartIo
+    }
+
+private fun anyInCauseChain(
+    root: Throwable,
+    predicate: (Throwable) -> Boolean,
+): Boolean {
+    var current: Throwable? = root
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        if (predicate(current)) return true
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
+private fun mapWebApplicationError(failure: WebApplicationException): Response? =
+    when (failure.response.status) {
+        Response.Status.BAD_REQUEST.statusCode -> {
+            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+        }
+
+        Response.Status.METHOD_NOT_ALLOWED.statusCode -> {
+            jsonErrorResponse(Response.Status.METHOD_NOT_ALLOWED, "HTTP method is not allowed")
+        }
+
+        Response.Status.NOT_ACCEPTABLE.statusCode -> {
+            jsonErrorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
+        }
+
+        Response.Status.REQUEST_ENTITY_TOO_LARGE.statusCode -> {
+            Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
+        }
+
+        Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
+            jsonErrorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
         }
 
         else -> {
