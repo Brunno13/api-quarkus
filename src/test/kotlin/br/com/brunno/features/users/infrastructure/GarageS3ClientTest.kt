@@ -235,6 +235,215 @@ class GarageS3ClientTest {
         }
     }
 
+    @Test
+    fun `default HTTP transport pins HTTP_1_1 for broad S3 compatibility`() {
+        assertEquals(java.net.http.HttpClient.Version.HTTP_1_1, HttpClientS3Transport().protocolVersion)
+    }
+
+    @Test
+    fun `parseS3ErrorCode accepts safe codes and rejects unsafe or malformed XML`() {
+        assertEquals(
+            "AccessDenied",
+            S3HttpResponse(403, emptyMap(), "<Error><Code>AccessDenied</Code></Error>".toByteArray())
+                .parseS3ErrorCode(),
+        )
+        assertEquals(
+            "SignatureDoesNotMatch",
+            S3HttpResponse(403, emptyMap(), "<Error><Code>SignatureDoesNotMatch</Code></Error>".toByteArray())
+                .parseS3ErrorCode(),
+        )
+        assertEquals(
+            null,
+            S3HttpResponse(403, emptyMap(), "<Error><Code>Bad\nCode</Code></Error>".toByteArray())
+                .parseS3ErrorCode(),
+        )
+        assertEquals(
+            null,
+            S3HttpResponse(403, emptyMap(), "<Error><Code>${"A".repeat(65)}</Code></Error>".toByteArray())
+                .parseS3ErrorCode(),
+        )
+        assertEquals(
+            null,
+            S3HttpResponse(500, emptyMap(), ByteArray(16 * 1024 + 1) { 'x'.code.toByte() })
+                .parseS3ErrorCode(),
+        )
+    }
+
+    @Test
+    fun `S3 HTTP failures log only operation status and safe error code without leaking secrets`() {
+        val bodyMarker = "private-body-fixture"
+        val objectKey = "avatars/private-user-photo-key"
+        val scenarios =
+            listOf(
+                Triple(
+                    403,
+                    "<Error><Code>AccessDenied</Code><Message>$bodyMarker</Message></Error>",
+                    "AccessDenied",
+                ),
+                Triple(
+                    403,
+                    "<Error><Code>SignatureDoesNotMatch</Code><Message>$bodyMarker</Message></Error>",
+                    "SignatureDoesNotMatch",
+                ),
+                Triple(
+                    404,
+                    "<Error><Code>NoSuchBucket</Code><Message>$bodyMarker</Message></Error>",
+                    "NoSuchBucket",
+                ),
+                Triple(500, "<html>$bodyMarker</html>", "unknown"),
+            )
+
+        val logs =
+            captureLogs(GarageS3Client::class.java.name) {
+                for ((status, body, _) in scenarios) {
+                    val client =
+                        GarageS3Client(
+                            settings,
+                            RecordingTransport { S3HttpResponse(status, emptyMap(), body.toByteArray()) },
+                            fixedNow,
+                        )
+                    assertThrows(AvatarStorageException::class.java) {
+                        client.putObject(objectKey, ByteArray(1), "image/png")
+                    }
+                    assertThrows(AvatarStorageException::class.java) { client.getObject(objectKey) }
+                    assertThrows(AvatarStorageException::class.java) { client.deleteObject(objectKey) }
+                }
+            }
+
+        for ((status, _, expectedCode) in scenarios) {
+            for (op in listOf("PUT", "GET", "DELETE")) {
+                org.junit.jupiter.api.Assertions.assertTrue(
+                    logs.any { it.contains("S3 $op failed (status=$status, code=$expectedCode)") },
+                )
+            }
+        }
+        val forbidden =
+            listOf(
+                bodyMarker,
+                objectKey,
+                settings.accessKeyId!!,
+                settings.secretAccessKey!!,
+                settings.endpoint!!,
+                settings.bucket!!,
+            )
+        org.junit.jupiter.api.Assertions.assertTrue(
+            logs.none { line -> forbidden.any { secret -> line.contains(secret) } },
+        )
+    }
+
+    @Test
+    fun `S3 GET 200 with invalid content type logs invalid_object without leaking body`() {
+        val bodyMarker = "private-body-fixture"
+        val client =
+            GarageS3Client(
+                settings,
+                RecordingTransport {
+                    S3HttpResponse(200, mapOf("content-type" to "text/plain"), bodyMarker.toByteArray())
+                },
+                fixedNow,
+            )
+        val logs =
+            captureLogs(GarageS3Client::class.java.name) {
+                assertThrows(AvatarStorageException::class.java) { client.getObject("avatars/private-photo") }
+            }
+
+        org.junit.jupiter.api.Assertions.assertTrue(
+            logs.any { it.contains("S3 GET failed (status=200, code=invalid_object)") },
+        )
+        org.junit.jupiter.api.Assertions
+            .assertTrue(logs.none { it.contains(bodyMarker) })
+    }
+
+    @Test
+    fun `S3 transport IO failures log only method and exception class without leaking endpoint`() {
+        val transport = HttpClientS3Transport()
+        val deadUrl = java.net.URI("http://127.0.0.1:1/test-bucket/avatars/secret-key")
+        val logs =
+            captureLogs(HttpClientS3Transport::class.java.name) {
+                assertThrows(AvatarStorageException::class.java) {
+                    transport.send(S3HttpRequest("PUT", deadUrl, mapOf("Authorization" to "secret-sig"), ByteArray(1)))
+                }
+            }
+
+        org.junit.jupiter.api.Assertions
+            .assertTrue(logs.any { it.startsWith("S3 PUT failed (error=") })
+        for (line in logs) {
+            org.junit.jupiter.api.Assertions
+                .assertFalse(line.contains("127.0.0.1"))
+            org.junit.jupiter.api.Assertions
+                .assertFalse(line.contains("secret-key"))
+            org.junit.jupiter.api.Assertions
+                .assertFalse(line.contains("secret-sig"))
+        }
+    }
+
+    @Test
+    fun `S3 transport request timeout logs HttpTimeoutException without leaking endpoint`() {
+        val server =
+            com.sun.net.httpserver.HttpServer
+                .create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.createContext("/test-bucket/avatars/slow-key") { exchange ->
+            exchange.use {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        server.start()
+        try {
+            val transport = HttpClientS3Transport(requestTimeout = java.time.Duration.ofMillis(150))
+            val slowUrl = java.net.URI("http://127.0.0.1:${server.address.port}/test-bucket/avatars/slow-key")
+            val logs =
+                captureLogs(HttpClientS3Transport::class.java.name) {
+                    assertThrows(AvatarStorageException::class.java) {
+                        transport.send(S3HttpRequest("GET", slowUrl, mapOf("Authorization" to "secret-sig"), null))
+                    }
+                }
+
+            org.junit.jupiter.api.Assertions.assertTrue(
+                logs.any { it.contains("S3 GET failed (error=HttpTimeoutException)") },
+            )
+            for (line in logs) {
+                org.junit.jupiter.api.Assertions
+                    .assertFalse(line.contains("127.0.0.1"))
+                org.junit.jupiter.api.Assertions
+                    .assertFalse(line.contains("slow-key"))
+                org.junit.jupiter.api.Assertions
+                    .assertFalse(line.contains("secret-sig"))
+            }
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
+    }
+
+    private fun captureLogs(
+        loggerName: String,
+        block: () -> Unit,
+    ): List<String> {
+        val logger =
+            java.util.logging.Logger
+                .getLogger(loggerName)
+        val records = mutableListOf<String>()
+        val handler =
+            object : java.util.logging.Handler() {
+                override fun publish(record: java.util.logging.LogRecord) {
+                    records.add(record.message.orEmpty())
+                }
+
+                override fun flush() = Unit
+
+                override fun close() = Unit
+            }
+        handler.level = java.util.logging.Level.ALL
+        logger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            logger.removeHandler(handler)
+        }
+        return records
+    }
+
     private class RecordingTransport(
         private val handler: (S3HttpRequest) -> S3HttpResponse,
     ) : S3Transport {

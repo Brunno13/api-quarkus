@@ -4,6 +4,7 @@ import br.com.brunno.features.users.application.ProfileLimits
 import br.com.brunno.features.users.domain.AvatarNotFoundException
 import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
+import org.jboss.logging.Logger
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -37,18 +38,28 @@ fun interface S3Transport {
     fun send(request: S3HttpRequest): S3HttpResponse
 }
 
+/**
+ * JDK HttpClient transport pinned to HTTP/1.1 by default to avoid cleartext
+ * `Upgrade: h2c` handshakes on `http://` S3 endpoints and maximize compatibility
+ * across Garage, MinIO, Ceph RGW, LocalStack, AWS S3 and reverse proxies.
+ */
 class HttpClientS3Transport(
     private val httpClient: HttpClient =
         HttpClient
             .newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
             .build(),
+    private val requestTimeout: Duration = Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS),
 ) : S3Transport {
+    internal val protocolVersion: HttpClient.Version
+        get() = httpClient.version()
+
     override fun send(request: S3HttpRequest): S3HttpResponse {
         val builder =
             HttpRequest
                 .newBuilder(request.url)
-                .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
+                .timeout(requestTimeout)
         // Host is part of the canonical signature. The JDK writes it from the URI.
         request.headers.forEach { (name, value) ->
             if (!name.equals("Host", ignoreCase = true)) builder.header(name, value)
@@ -65,8 +76,10 @@ class HttpClientS3Transport(
                 }
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
+                log.errorf("S3 %s failed (error=%s)", request.method, error.javaClass.simpleName)
                 throw AvatarStorageException(error)
             } catch (error: java.io.IOException) {
+                log.errorf("S3 %s failed (error=%s)", request.method, error.javaClass.simpleName)
                 throw AvatarStorageException(error)
             }
         return S3HttpResponse(
@@ -82,6 +95,7 @@ class HttpClientS3Transport(
     }
 
     private companion object {
+        val log: Logger = Logger.getLogger(HttpClientS3Transport::class.java)
         const val MAX_CONTROL_BYTES = 16L * 1024
         const val CONNECT_TIMEOUT_SECONDS = 10L
         const val REQUEST_TIMEOUT_SECONDS = 30L
@@ -111,7 +125,10 @@ class GarageS3Client(
     ) {
         requireKey(key)
         val response = execute("PUT", objectUrl(key), mapOf("Content-Type" to contentType), content)
-        if (response.status != HTTP_OK) throw AvatarStorageException()
+        if (response.status != HTTP_OK) {
+            logUnexpectedResponse("PUT", response)
+            throw AvatarStorageException()
+        }
     }
 
     fun getObject(key: String): StoredAvatar {
@@ -119,9 +136,15 @@ class GarageS3Client(
         val response = execute("GET", objectUrl(key), emptyMap(), EMPTY_BODY)
         if (response.isMissingKey()) throw AvatarNotFoundException()
         val type = response.headers["content-type"]?.substringBefore(';')?.trim()
-        if (response.status != HTTP_OK || response.body.size.toLong() !in 1L..ProfileLimits.MAX_AVATAR_BYTES ||
-            !type.equals("image/png", ignoreCase = true)
-        ) {
+        val invalidObject =
+            response.body.size.toLong() !in 1L..ProfileLimits.MAX_AVATAR_BYTES ||
+                !type.equals("image/png", ignoreCase = true)
+        if (response.status != HTTP_OK || invalidObject) {
+            if (response.status == HTTP_OK) {
+                log.errorf("S3 GET failed (status=%d, code=invalid_object)", response.status)
+            } else {
+                logUnexpectedResponse("GET", response)
+            }
             throw AvatarStorageException()
         }
         return StoredAvatar(response.body, "image/png")
@@ -131,7 +154,16 @@ class GarageS3Client(
         requireKey(key)
         val response = execute("DELETE", objectUrl(key), emptyMap(), EMPTY_BODY)
         if (response.status == NO_CONTENT || response.isMissingKey()) return
+        logUnexpectedResponse("DELETE", response)
         throw AvatarStorageException()
+    }
+
+    private fun logUnexpectedResponse(
+        operation: String,
+        response: S3HttpResponse,
+    ) {
+        val code = response.parseS3ErrorCode() ?: "unknown"
+        log.errorf("S3 %s failed (status=%d, code=%s)", operation, response.status, code)
     }
 
     private fun requireKey(key: String) {
@@ -198,6 +230,7 @@ class GarageS3Client(
     }
 
     private companion object {
+        val log: Logger = Logger.getLogger(GarageS3Client::class.java)
         const val NO_CONTENT = 204
         val EMPTY_BODY = ByteArray(0)
     }

@@ -542,4 +542,104 @@ class ProfileResourceTest {
         org.junit.jupiter.api.Assertions
             .assertEquals(0, storage.deleteCount())
     }
+
+    @Test
+    fun `malformed multipart body returns 400 without touching storage`() {
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+        val boundary = "aqk24boundary"
+        val pngBytes = png(2, 2)
+
+        val partHeader =
+            "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n" +
+                "Content-Type: image/png\r\n\r\n"
+
+        // Case 1: RFC 2046 §5.1.1 — closing boundary without preceding CRLF; Case 2: truncated; Case 3: wrong boundary.
+        val missingCrlfBeforeClosing = partHeader.toByteArray() + pngBytes + "--$boundary--\r\n".toByteArray()
+        val truncatedBody = partHeader.toByteArray() + pngBytes
+        val mismatchedBoundary =
+            partHeader.replace("--$boundary", "--otherboundary").toByteArray() +
+                pngBytes +
+                "\r\n--otherboundary--\r\n".toByteArray()
+
+        for (payload in listOf(missingCrlfBeforeClosing, truncatedBody, mismatchedBoundary)) {
+            given()
+                .auth()
+                .oauth2(token)
+                .contentType("multipart/form-data; boundary=$boundary")
+                .body(payload)
+                .`when`()
+                .put("/profile/me/avatar")
+                .then()
+                .statusCode(400)
+                .header("Cache-Control", equalTo("private, no-store"))
+                .header("Pragma", equalTo("no-cache"))
+                .body("status", equalTo(400))
+                .body("detail", equalTo("Invalid profile request"))
+        }
+
+        // Case 4: Missing boundary parameter in Content-Type.
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("multipart/form-data")
+            .body("not-a-multipart-body".toByteArray())
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(400)
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+            .body("status", equalTo(400))
+
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, repository.reserveCount())
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.putCount())
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.deleteCount())
+    }
+
+    @Test
+    fun `profile endpoints preserve 405 406 and 415 without turning them into 500`() {
+        val token = tokenFor(TestProfileUserRepository.SELF_ID)
+
+        given()
+            .auth()
+            .oauth2(token)
+            .contentType("application/json")
+            .body("""{"file":"not-multipart"}""")
+            .`when`()
+            .put("/profile/me/avatar")
+            .then()
+            .statusCode(415)
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .accept("application/xml")
+            .`when`()
+            .get("/profile/me")
+            .then()
+            .statusCode(406)
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+
+        given()
+            .auth()
+            .oauth2(token)
+            .`when`()
+            .post("/profile/me/avatar")
+            .then()
+            .statusCode(405)
+            .header("Cache-Control", equalTo("private, no-store"))
+            .header("Pragma", equalTo("no-cache"))
+
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, repository.reserveCount())
+        org.junit.jupiter.api.Assertions
+            .assertEquals(0, storage.putCount())
+    }
 }
