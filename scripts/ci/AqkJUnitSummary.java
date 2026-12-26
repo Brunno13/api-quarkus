@@ -22,6 +22,7 @@ class AqkJUnitSummary {
             "MongoInitialAdminBootstrapIntegrationTest", 7,
             "MongoInitialAdminBootstrapCdiIntegrationTest", 2,
             "MongoLoginAttemptRateLimiterIntegrationTest", 9,
+            "MongoAvatarChangeRateLimiterIntegrationTest", 10,
             "MongoAuthSessionRepositoryIntegrationTest", 17,
             "MongoSchemaMigrationRunnerIntegrationTest", 8);
 

@@ -21,3 +21,17 @@ class ProfileConflictException : RuntimeException("Profile was modified concurre
 
 /** The access token carries no usable subject identifier. */
 class InvalidProfileAccessTokenException : RuntimeException("Invalid access token")
+
+/** The authenticated user or origin exceeded the avatar mutation rate limit. */
+class AvatarRateLimitExceededException(
+    val retryAfterSeconds: Long,
+) : RuntimeException("Too many avatar change attempts") {
+    init {
+        require(retryAfterSeconds > 0) { "retryAfterSeconds must be positive" }
+    }
+}
+
+/** The avatar mutation rate limiter failed to evaluate admission (fail-closed). */
+class AvatarRateLimitUnavailableException(
+    cause: Throwable,
+) : RuntimeException("Avatar rate-limit check failed", cause)

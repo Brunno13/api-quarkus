@@ -530,6 +530,48 @@ class AqkHttpE2e {
         String restorePayload = JSON.writeValueAsString(Map.of(
                 "currentPassword", newPassword, "newPassword", sessionAccount.password()));
         check(sendMethod("PUT", "/auth/password", restorePayload, firstJwt).statusCode() == 204);
+
+        // AQK-22: avatar mutation rate limiting in prod (default 10/900s per account, fallback HMAC key).
+        phase = "avatar-rate-limit";
+        var avatarWindows = db.getCollection("avatar_rate_limit_windows");
+        avatarWindows.deleteMany(new Document());
+        long avatarRemaining = 900 - Instant.now().getEpochSecond() % 900;
+        if (avatarRemaining <= 10) Thread.sleep((avatarRemaining + 1) * 1000);
+        for (int i = 0; i < 10; i++) {
+            check(sendMethod("DELETE", "/profile/me/avatar", null, firstJwt).statusCode() == 204);
+        }
+        var avatarLimited = sendMethod("DELETE", "/profile/me/avatar", null, firstJwt);
+        errorBody(avatarLimited, 429, "Too Many Requests", "Too many avatar change attempts");
+        check("private, no-store".equals(avatarLimited.headers().firstValue("Cache-Control").orElse("")));
+        check("no-cache".equals(avatarLimited.headers().firstValue("Pragma").orElse("")));
+        var avatarRetry = avatarLimited.headers().allValues("Retry-After");
+        check(avatarRetry.size() == 1 && avatarRetry.getFirst().matches("[1-9][0-9]{0,2}")
+                && Integer.parseInt(avatarRetry.getFirst()) <= 900);
+        // Profile reads remain independent while avatar mutations are throttled.
+        check(sessionAccount.id().equals(json(sendMethod("GET", "/profile/me", null, firstJwt), 200)
+                .required("id").textValue()));
+        var avatarDocs = avatarWindows.find().into(new java.util.ArrayList<>());
+        check(avatarDocs.size() == 2);
+        boolean sawUserBucket = false;
+        boolean sawOriginBucket = false;
+        for (Document doc : avatarDocs) {
+            String id = doc.getString("_id");
+            check(id != null && !id.contains(sessionAccount.id()) && !id.contains("127.0.0.1")
+                    && ((Number) doc.get("attempts")).longValue() == 11L && doc.getDate("expireAt") != null);
+            if (id.startsWith("avatar-v1:user:")) sawUserBucket = true;
+            if (id.startsWith("avatar-v1:origin:")) sawOriginBucket = true;
+        }
+        check(sawUserBucket && sawOriginBucket);
+        boolean hasAvatarTtl = false;
+        for (Document idx : avatarWindows.listIndexes()) {
+            Document key = idx.get("key", Document.class);
+            Number ttl = idx.get("expireAfterSeconds", Number.class);
+            if (key != null && Integer.valueOf(1).equals(key.get("expireAt")) && ttl != null && ttl.longValue() == 0L) {
+                hasAvatarTtl = true;
+            }
+        }
+        check(hasAvatarTtl);
+
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, firstJwt).statusCode() == 204);
         sessionRevoked(request("/auth/session", null, firstJwt));
 
@@ -611,7 +653,7 @@ class AqkHttpE2e {
                 admin.email(), user.email(), sessionAccount.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
                 "Login processing failed", "Session processing failed", "Password change failed",
-                "Active session check failed",
+                "Active session check failed", "Avatar rate-limit check failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
         }

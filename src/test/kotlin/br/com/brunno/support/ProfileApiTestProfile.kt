@@ -1,5 +1,7 @@
 package br.com.brunno.support
 
+import br.com.brunno.features.users.application.AvatarChangeRateLimitDecision
+import br.com.brunno.features.users.application.AvatarChangeRateLimiter
 import br.com.brunno.features.users.domain.AvatarStorage
 import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
@@ -28,6 +30,7 @@ class ProfileApiTestProfile : QuarkusTestProfile {
         setOf(
             TestProfileUserRepository::class.java,
             InMemoryAvatarStorage::class.java,
+            TestAvatarChangeRateLimiter::class.java,
         )
 }
 
@@ -119,14 +122,29 @@ class TestProfileUserRepository : UserProfileRepository {
 @ApplicationScoped
 class InMemoryAvatarStorage : AvatarStorage {
     private val objects = ConcurrentHashMap<String, StoredAvatar>()
+    private val puts =
+        java.util.concurrent.atomic
+            .AtomicInteger(0)
+    private val deletes =
+        java.util.concurrent.atomic
+            .AtomicInteger(0)
 
-    fun reset() = objects.clear()
+    fun reset() {
+        objects.clear()
+        puts.set(0)
+        deletes.set(0)
+    }
+
+    fun putCount(): Int = puts.get()
+
+    fun deleteCount(): Int = deletes.get()
 
     override fun put(
         key: String,
         content: ByteArray,
         contentType: String,
     ) {
+        puts.incrementAndGet()
         objects[key] = StoredAvatar(content.copyOf(), contentType)
     }
 
@@ -136,7 +154,92 @@ class InMemoryAvatarStorage : AvatarStorage {
                 .AvatarNotFoundException()
 
     override fun delete(key: String) {
+        deletes.incrementAndGet()
         objects.remove(key)
+    }
+}
+
+@Alternative
+@ApplicationScoped
+class TestAvatarChangeRateLimiter : AvatarChangeRateLimiter {
+    private val userCounts = ConcurrentHashMap<UUID, Int>()
+    private val originCounts = ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var maxPerUser: Int? = null
+
+    @Volatile
+    private var maxPerOrigin: Int? = null
+
+    @Volatile
+    private var retryAfterSeconds: Long = 900L
+
+    @Volatile
+    private var failure: RuntimeException? = null
+
+    @Volatile
+    private var observedClientIp: String? = null
+
+    fun reset() {
+        userCounts.clear()
+        originCounts.clear()
+        maxPerUser = null
+        maxPerOrigin = null
+        retryAfterSeconds = 900L
+        failure = null
+        observedClientIp = null
+    }
+
+    fun lastClientIp(): String? = observedClientIp
+
+    fun limitPerUser(
+        maxAttempts: Int,
+        retryAfterSeconds: Long = 900L,
+    ) {
+        userCounts.clear()
+        originCounts.clear()
+        maxPerUser = maxAttempts
+        maxPerOrigin = null
+        this.retryAfterSeconds = retryAfterSeconds
+        failure = null
+    }
+
+    fun limitPerOrigin(
+        maxAttempts: Int,
+        retryAfterSeconds: Long = 900L,
+    ) {
+        userCounts.clear()
+        originCounts.clear()
+        maxPerUser = null
+        maxPerOrigin = maxAttempts
+        this.retryAfterSeconds = retryAfterSeconds
+        failure = null
+    }
+
+    fun failWith(exception: RuntimeException) {
+        failure = exception
+    }
+
+    override fun reserveAttempt(
+        userId: UUID,
+        clientIp: String,
+    ): AvatarChangeRateLimitDecision {
+        observedClientIp = clientIp
+        failure?.let { throw it }
+        val originRejected =
+            maxPerOrigin?.let { originLimit ->
+                (originCounts.merge(clientIp, 1, Int::plus) ?: 1) > originLimit
+            } == true
+        val userRejected =
+            !originRejected &&
+                maxPerUser?.let { userLimit ->
+                    (userCounts.merge(userId, 1, Int::plus) ?: 1) > userLimit
+                } == true
+        return if (originRejected || userRejected) {
+            AvatarChangeRateLimitDecision.Rejected(retryAfterSeconds)
+        } else {
+            AvatarChangeRateLimitDecision.Allowed
+        }
     }
 }
 
