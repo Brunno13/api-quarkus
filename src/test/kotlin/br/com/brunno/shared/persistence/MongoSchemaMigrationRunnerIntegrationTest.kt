@@ -100,7 +100,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
                 pool.shutdownNow()
             }
 
-            assertEquals(4L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(5L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -195,7 +195,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
 
             val result = MongoSchemaMigrationRunner().run(db)
             assertTrue(result.values.all { it == MigrationOutcome.APPLIED })
-            assertEquals(4L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(5L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
