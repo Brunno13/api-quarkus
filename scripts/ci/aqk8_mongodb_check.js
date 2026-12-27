@@ -21,7 +21,13 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
 } else {
     requireCheck(process.env.AQK_VERIFY_SCHEMA === "after", "Missing schema check mode");
     const migrations = database.getCollection("schema_migrations");
-    for (const id of ["V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index"]) {
+    for (const id of [
+        "V001__users_email_unique",
+        "V002__user_credentials",
+        "V003__auth_sessions",
+        "V004__auth_sessions_user_index",
+        "V005__feature_modules",
+    ]) {
         requireCheck(migrations.countDocuments({ _id: id }) === 1, "Missing migration record");
     }
     const email = database.users.getIndexes().find(index => index.name === "ux_users_email");
@@ -51,4 +57,30 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
             userStatus.expireAfterSeconds === undefined,
         "Missing or invalid session user index",
     );
+    const v005Specs = [
+        ["feature_groups", "ix_feature_groups_enabled_order", { enabled: 1, order: 1 }, false],
+        ["features", "ix_features_group_enabled_order", { groupId: 1, enabled: 1, order: 1 }, false],
+        ["features", "ix_features_home_enabled_order", { showOnHome: 1, enabled: 1, homeOrder: 1, order: 1 }, false],
+        ["user_feature_permissions", "ux_user_feature_permissions_user_feature", { userId: 1, featureId: 1 }, true],
+        ["user_feature_permissions", "ix_user_feature_permissions_feature", { featureId: 1 }, false],
+        ["feature_summaries", "ux_feature_summaries_user_feature", { userId: 1, featureId: 1 }, true],
+        ["feature_summaries", "ix_feature_summaries_feature", { featureId: 1 }, false],
+    ];
+    const collectionNames = database.getCollectionNames();
+    for (const [colName, idxName, expectedKey, expectedUnique] of v005Specs) {
+        requireCheck(collectionNames.includes(colName), "Missing V005 collection: " + colName);
+        const found = database.getCollection(colName).getIndexes().find(index => index.name === idxName);
+        const expectedKeys = Object.keys(expectedKey);
+        requireCheck(
+            found &&
+                Object.keys(found.key).length === expectedKeys.length &&
+                expectedKeys.every((k, i) => Object.keys(found.key)[i] === k && found.key[k] === expectedKey[k]) &&
+                (found.unique ?? false) === expectedUnique &&
+                (found.sparse ?? false) === false &&
+                (found.hidden ?? false) === false &&
+                found.partialFilterExpression === undefined &&
+                found.expireAfterSeconds === undefined,
+            "Missing or invalid V005 index: " + colName + "." + idxName,
+        );
+    }
 }

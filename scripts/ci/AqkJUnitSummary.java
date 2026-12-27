@@ -24,7 +24,8 @@ class AqkJUnitSummary {
             "MongoLoginAttemptRateLimiterIntegrationTest", 9,
             "MongoAvatarChangeRateLimiterIntegrationTest", 10,
             "MongoAuthSessionRepositoryIntegrationTest", 17,
-            "MongoSchemaMigrationRunnerIntegrationTest", 8);
+            "MongoSchemaMigrationRunnerIntegrationTest", 8,
+            "MongoFeatureCatalogIntegrationTest", 3);
 
     record Counts(long tests, long failures, long errors, long skipped) {
         Counts plus(Counts other) {
