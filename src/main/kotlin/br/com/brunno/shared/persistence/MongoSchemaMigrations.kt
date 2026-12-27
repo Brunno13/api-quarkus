@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in versioned MongoDB migrations (`V001`–`V004`) compatible with
+ * Built-in versioned MongoDB migrations (`V001`–`V005`) compatible with
  * `schema_migrations` and the offline `db/migrations/V00*.js` scripts.
  *
  * Every migration is idempotent: on an already-migrated database it verifies
@@ -27,6 +27,7 @@ object MongoSchemaMigrations {
     private const val V002_ID = "V002__user_credentials"
     private const val V003_ID = "V003__auth_sessions"
     private const val V004_ID = "V004__auth_sessions_user_index"
+    private const val V005_ID = "V005__feature_modules"
 
     private const val USERS_COLLECTION = "users"
     private const val USERS_EMAIL_INDEX = "ux_users_email"
@@ -50,6 +51,7 @@ object MongoSchemaMigrations {
             V002UserCredentials(),
             V003AuthSessions(),
             V004AuthSessionsUserIndex(),
+            V005FeatureModules(),
         )
 
     private class V001UsersEmailUnique : MongoSchemaMigration {
@@ -434,6 +436,151 @@ object MongoSchemaMigrations {
             val validKey = hasUserIndexKey(index)
             return validKey && hasStandardIndexOptions(index, unique = false)
         }
+    }
+
+    private class V005FeatureModules : MongoSchemaMigration {
+        override val id: String = V005_ID
+
+        private data class IndexSpec(
+            val name: String,
+            val key: Document,
+            val unique: Boolean = false,
+        )
+
+        private data class CollectionSpec(
+            val collection: String,
+            val indexes: List<IndexSpec>,
+        )
+
+        private val specs =
+            listOf(
+                CollectionSpec(
+                    collection = "feature_groups",
+                    indexes =
+                        listOf(
+                            IndexSpec(
+                                "ix_feature_groups_enabled_order",
+                                Document("enabled", 1).append("order", 1),
+                            ),
+                        ),
+                ),
+                CollectionSpec(
+                    collection = "features",
+                    indexes =
+                        listOf(
+                            IndexSpec(
+                                "ix_features_group_enabled_order",
+                                Document("groupId", 1).append("enabled", 1).append("order", 1),
+                            ),
+                            IndexSpec(
+                                "ix_features_home_enabled_order",
+                                Document("showOnHome", 1)
+                                    .append("enabled", 1)
+                                    .append("homeOrder", 1)
+                                    .append("order", 1),
+                            ),
+                        ),
+                ),
+                CollectionSpec(
+                    collection = "user_feature_permissions",
+                    indexes =
+                        listOf(
+                            IndexSpec(
+                                "ux_user_feature_permissions_user_feature",
+                                Document("userId", 1).append("featureId", 1),
+                                unique = true,
+                            ),
+                            IndexSpec("ix_user_feature_permissions_feature", Document("featureId", 1)),
+                        ),
+                ),
+                CollectionSpec(
+                    collection = "feature_summaries",
+                    indexes =
+                        listOf(
+                            IndexSpec(
+                                "ux_feature_summaries_user_feature",
+                                Document("userId", 1).append("featureId", 1),
+                                unique = true,
+                            ),
+                            IndexSpec("ix_feature_summaries_feature", Document("featureId", 1)),
+                        ),
+                ),
+            )
+
+        override fun execute(database: MongoDatabase): MigrationOutcome {
+            requirePrevious(database, id, V004_ID)
+            val alreadyApplied = isRecorded(database, id)
+            var changed = false
+            for (entry in specs) {
+                if (ensureCollectionAndIndexes(database, entry, alreadyApplied)) {
+                    changed = true
+                }
+            }
+            if (!alreadyApplied) {
+                recordApplied(database, id)
+                changed = true
+            }
+            return if (alreadyApplied && !changed) MigrationOutcome.ALREADY_APPLIED else MigrationOutcome.APPLIED
+        }
+
+        private fun ensureCollectionAndIndexes(
+            database: MongoDatabase,
+            entry: CollectionSpec,
+            alreadyApplied: Boolean,
+        ): Boolean {
+            val exists = collectionExists(database, entry.collection)
+            if (alreadyApplied && !exists) {
+                fail(id, "migration recorded but collection ${entry.collection} is missing")
+            }
+            if (!exists) database.createCollection(entry.collection)
+            val collection = database.getCollection(entry.collection)
+            val indexes = collection.listIndexes().toList()
+            var created = false
+            for (spec in entry.indexes) {
+                if (ensureIndex(collection, indexes, spec)) created = true
+            }
+            return created
+        }
+
+        private fun ensureIndex(
+            collection: MongoCollection<Document>,
+            indexes: List<Document>,
+            spec: IndexSpec,
+        ): Boolean {
+            val existing = indexes.find { it.getString("name") == spec.name }
+            if (existing != null && !matchesSpec(existing, spec)) {
+                fail(id, "conflicting index definition: ${spec.name}")
+            }
+            val sameKeyOther = indexes.find { it.getString("name") != spec.name && sameKey(it, spec.key) }
+            if (sameKeyOther != null) {
+                fail(
+                    id,
+                    "conflicting index definition: unexpected same-key index (${sameKeyOther.getString("name")})",
+                )
+            }
+            if (existing != null) return false
+            val options = IndexOptions().name(spec.name).apply { if (spec.unique) unique(true) }
+            collection.createIndex(spec.key, options)
+            val verified = collection.listIndexes().toList().find { it.getString("name") == spec.name }
+            if (verified == null || !matchesSpec(verified, spec)) {
+                fail(id, "conflicting index definition: ${spec.name}")
+            }
+            return true
+        }
+
+        private fun sameKey(
+            index: Document,
+            expected: Document,
+        ): Boolean {
+            val actual = index["key"] as? Document ?: return false
+            return actual.keys.toList() == expected.keys.toList() &&
+                expected.keys.all { k -> actual.intValue(k) == expected.intValue(k) }
+        }
+
+        private fun matchesSpec(
+            index: Document,
+            spec: IndexSpec,
+        ): Boolean = sameKey(index, spec.key) && hasStandardIndexOptions(index, unique = spec.unique)
     }
 
     private fun fail(

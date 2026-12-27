@@ -206,7 +206,20 @@ In `prod`, `PUT /profile/me/avatar` and `DELETE /profile/me/avatar` share a Mong
 | `app.users.avatar-rate-limit.next-hmac-key-base64` | `APP_USERS_AVATAR_RATE_LIMIT_NEXT_HMAC_KEY_BASE64` | Optional dedicated next key; requires dedicated current key and switch time. |
 | `app.users.avatar-rate-limit.hmac-switch-at` | `APP_USERS_AVATAR_RATE_LIMIT_HMAC_SWITCH_AT` | Optional UTC instant `YYYY-MM-DDTHH:mm:ssZ` for dedicated key rotation. |
 
-**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with seven JUnit checks (`ARCH000`–`ARCH006`) run by `test` / `check` and therefore by Woodpecker `quality-tests` and `quality-coverage`. These cover required package presence, inward-only domain/application dependencies, isolation from frameworks and persistence, and feature/shared boundaries. Deliberate exceptions preserve the current `auth` → `users.domain` / selected `users.application` contracts and shared exception mappers, without allowing adapter leakage. A controlled domain-framework dependency was rejected by `ARCH002` during CI regression testing; the negative fixture was reverted.
+#### Feature modules, dynamic menu and Home summaries (AQK-28)
+
+The `features.modules` module (`br.com.brunno.features.modules`) manages the app catalog separately from each feature's own transactional collections and endpoints (`V005__feature_modules`):
+
+- **Transversal contracts (`br.com.brunno.shared.features`):**
+  - `@RequiresFeature("<featureId>")`: declarative JAX-RS gate enforced by `RequiresFeatureFilter` (always active, emitting `Cache-Control: private, no-store` and `Pragma: no-cache` on success and error) after AQK-26 active-session verification (`401 SESSION_REVOKED`). Disabled/unknown features (or features whose menu group is disabled/missing) return **HTTP 403** (`code: "FEATURE_DISABLED"`); unauthorized callers return **HTTP 403** (`code: "FEATURE_ACCESS_DENIED"`). Persistence or configuration errors fail closed (**HTTP 500**). Note: `user_feature_permissions` are evaluated in real time, whereas `allowedRoles` rely on the JWT `groups` claim (up to the access token TTL).
+  - `FeatureSummaryProvider`: optional CDI plug-in implemented by feature modules to supply live menu badges and Home summary widgets, validated at startup (unique, valid `featureId`) and executed with a bounded timeout (`app.features.summary-provider-timeout-ms`, default `2000` ms). When no provider exists for a feature ID, `GET /app/home` falls back to persisted summaries in `feature_summaries`.
+- **App endpoints (`@Authenticated`, `Cache-Control: private, no-store`, `Pragma: no-cache`):**
+  - `GET /app/menu`: returns enabled groups and permitted features ordered by the server (omitting unauthorized/disabled items and empty groups). Always includes `minAppVersion` (enforced client-side), `badgeCount` (`Int?`) and `badgeTone` (`primary` | `success` | `neutral`). Canonical Design System icon slugs: `tasks`, `calendar`, `inbox`, `folder`, `chart`, `bell`, `clock`, `help` (other safe slugs are accepted for forward compatibility; clients should render a neutral fallback icon for unknown slugs).
+  - `GET /app/home`: returns ordered standardized envelopes (`status: "OK"` or `"UNAVAILABLE"`, plus polymorphic `summary`) for active features with `showOnHome=true` and available data. Individual widget failures or invalid provider snapshots isolate as `UNAVAILABLE` without failing sibling cards.
+  - `GET /app/home/{featureId}`: refreshes a single Home widget (for isolated retry), guarded by `FEATURE_DISABLED` / `FEATURE_ACCESS_DENIED`, returning `404` when `showOnHome=false` and `200` (`status: "OK"`, `summary: null`) when the feature has no summary data yet.
+- **Admin endpoints (`@RolesAllowed("ADMIN")`):** `/admin/feature-groups`, `/admin/features`, `/admin/users/{userId}/features/{featureId}`, and `/admin/features/{featureId}/summaries/{userId}` (rejecting unknown users with `404` and emitting safe audit logs with `actorId`).
+
+**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with eight JUnit checks (`ARCH000`–`ARCH007`) covering `auth`, `users`, `modules`, `shared`, and mandatory class-level `@RequiresFeature` gates on future business feature resources.
 
 ---
 

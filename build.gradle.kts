@@ -108,6 +108,7 @@ tasks.withType<Test> {
 // Default quality gate: no MongoDB required.
 tasks.named<Test>("test") {
     exclude("**/*IntegrationTest.class")
+    maxHeapSize = "1024m"
 
     useJUnitPlatform {
         excludeTags("mongodb-integration")
