@@ -158,7 +158,7 @@ class AqkHttpE2e {
         for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
@@ -578,6 +578,81 @@ class AqkHttpE2e {
         System.out.println(prefix + "_HTTP_SESSIONS=PASS");
     }
 
+    // AQK-28: dynamic menu, Home summaries, real-time access control and ADMIN catalog CRUD.
+    void appModulesLifecycle(String prefix, KeyPair signer, MongoDatabase db) throws Exception {
+        phase = "app-modules";
+        resetDisposableLimiter(db, prefix);
+        String adminJwt = authenticate(admin, signer);
+        String userJwt = authenticate(user, signer);
+
+        // USER cannot administer feature catalog.
+        check(sendMethod("PUT", "/admin/feature-groups/daily",
+                JSON.writeValueAsString(Map.of("title", "Dia a dia", "order", 1, "enabled", true)),
+                userJwt).statusCode() == 403);
+
+        check(sendMethod("PUT", "/admin/feature-groups/daily",
+                JSON.writeValueAsString(Map.of("title", "Dia a dia", "description", "Rotina", "order", 1, "enabled", true)),
+                adminJwt).statusCode() == 200);
+        check(sendMethod("PUT", "/admin/features/tasks",
+                JSON.writeValueAsString(Map.ofEntries(
+                        Map.entry("groupId", "daily"), Map.entry("title", "Tarefas"),
+                        Map.entry("description", "Rotina diaria"), Map.entry("icon", "tasks"),
+                        Map.entry("order", 1), Map.entry("enabled", true),
+                        Map.entry("minAppVersion", "1.2.0"), Map.entry("showOnHome", true),
+                        Map.entry("homeOrder", 1), Map.entry("homeActionLabel", "Ver tudo"),
+                        Map.entry("accessMode", "ALL_AUTHENTICATED"))),
+                adminJwt).statusCode() == 200);
+        check(sendMethod("PUT", "/admin/features/reports",
+                JSON.writeValueAsString(Map.ofEntries(
+                        Map.entry("groupId", "daily"), Map.entry("title", "Relatorios"),
+                        Map.entry("description", "KPIs"), Map.entry("icon", "chart"),
+                        Map.entry("order", 2), Map.entry("enabled", true),
+                        Map.entry("minAppVersion", "1.2.0"), Map.entry("showOnHome", true),
+                        Map.entry("homeOrder", 2), Map.entry("homeActionLabel", "Detalhes"),
+                        Map.entry("accessMode", "RESTRICTED"))),
+                adminJwt).statusCode() == 200);
+        check(sendMethod("PUT", "/admin/features/tasks/summaries/" + user.id(),
+                JSON.writeValueAsString(Map.of(
+                        "schemaVersion", 1, "badgeCount", 3, "badgeTone", "primary",
+                        "summary", Map.of("todayCount", 3))),
+                adminJwt).statusCode() == 200);
+
+        var menuResp = sendMethod("GET", "/app/menu", null, userJwt);
+        check("private, no-store".equals(menuResp.headers().firstValue("Cache-Control").orElse("")));
+        var menu = json(menuResp, 200);
+        check(menu.required("groups").size() == 1
+                && menu.required("groups").get(0).required("items").size() == 1
+                && "tasks".equals(menu.required("groups").get(0).required("items").get(0).required("featureId").textValue()));
+
+        var denied = sendMethod("GET", "/app/home/reports", null, userJwt);
+        check(json(denied, 403).path("code").asText().equals("FEATURE_ACCESS_DENIED"));
+
+        check(sendMethod("PUT", "/admin/users/" + user.id() + "/features/reports", "", adminJwt).statusCode() == 200);
+        var home = json(sendMethod("GET", "/app/home", null, userJwt), 200);
+        check(home.required("widgets").size() == 1
+                && "tasks".equals(home.required("widgets").get(0).required("featureId").textValue())
+                && "OK".equals(home.required("widgets").get(0).required("status").textValue()));
+
+        var singleEmpty = json(sendMethod("GET", "/app/home/reports", null, userJwt), 200);
+        check("OK".equals(singleEmpty.required("status").textValue()) && singleEmpty.path("summary").isNull());
+
+        check(sendMethod("PUT", "/admin/feature-groups/daily",
+                JSON.writeValueAsString(Map.of("title", "Dia a dia", "description", "Rotina", "order", 1, "enabled", false)),
+                adminJwt).statusCode() == 200);
+        var disabled = sendMethod("GET", "/app/home/reports", null, userJwt);
+        check(json(disabled, 403).path("code").asText().equals("FEATURE_DISABLED"));
+
+        check(sendMethod("DELETE", "/admin/users/" + user.id() + "/features/reports", null, adminJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/admin/features/reports", null, adminJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/admin/features/tasks", null, adminJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/admin/feature-groups/daily", null, adminJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, userJwt).statusCode() == 204);
+        var revokedMenu = sendMethod("GET", "/app/menu", null, userJwt);
+        check(json(revokedMenu, 401).path("code").asText().equals("SESSION_REVOKED"));
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, adminJwt).statusCode() == 204);
+        System.out.println(prefix + "_HTTP_APP_MODULES=PASS");
+    }
+
     String authenticate(Account account) throws Exception {
         return authenticate(account, keys);
     }
@@ -688,6 +763,7 @@ class AqkHttpE2e {
                 check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
                 phase = "sessions";
                 sessionLifecycle("AQK8", keys, db);
+                appModulesLifecycle("AQK8", keys, db);
                 check(api.isAlive());
             } finally {
                 api.destroy();

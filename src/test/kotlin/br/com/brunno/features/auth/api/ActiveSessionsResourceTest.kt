@@ -229,6 +229,25 @@ class ActiveSessionsResourceTest {
     }
 
     @Test
+    fun `revoked session is blocked with 401 before app modules, admin and RequiresFeature`() {
+        val current = seedActive(rawToken)
+        val token = jwtFor(user.id, current.id)
+        sessions.revokeIfActive(current.id, now)
+
+        for (path in listOf("/app/menu", "/app/home", "/admin/features", "/test-features/reports")) {
+            given()
+                .auth()
+                .oauth2(token)
+                .`when`()
+                .get(path)
+                .then()
+                .statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer error=\"invalid_token\""))
+                .body("code", equalTo("SESSION_REVOKED"))
+        }
+    }
+
+    @Test
     fun `rejects anonymous calls and invalid includeCurrent with private no-store headers`() {
         val current = seedActive(rawToken)
         val token = jwtFor(user.id, current.id)

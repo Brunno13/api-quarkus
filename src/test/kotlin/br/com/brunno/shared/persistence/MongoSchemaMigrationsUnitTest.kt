@@ -34,7 +34,7 @@ import java.util.Date
 
 class MongoSchemaMigrationsUnitTest {
     @Test
-    fun `applies V001 through V004 on empty database and is idempotent on rerun`() {
+    fun `applies V001 through V005 on empty database and is idempotent on rerun`() {
         val fake = FakeMongoState()
         val runner = MongoSchemaMigrationRunner(lock = noOpLock())
 
@@ -43,12 +43,14 @@ class MongoSchemaMigrationsUnitTest {
         assertEquals(MigrationOutcome.APPLIED, first["V002__user_credentials"])
         assertEquals(MigrationOutcome.APPLIED, first["V003__auth_sessions"])
         assertEquals(MigrationOutcome.APPLIED, first["V004__auth_sessions_user_index"])
+        assertEquals(MigrationOutcome.APPLIED, first["V005__feature_modules"])
 
         val second = runner.run(fake.database)
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V001__users_email_unique"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V002__user_credentials"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V003__auth_sessions"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V004__auth_sessions_user_index"])
+        assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V005__feature_modules"])
     }
 
     @Test
@@ -316,7 +318,29 @@ class MongoSchemaMigrationsUnitTest {
 
         MongoSchemaMigrationStartup(provider, "api_quarkus", autoApply = true).runOnStartup()
         assertTrue(clientAccessed)
-        assertEquals(4, fake.recorded.size)
+        assertEquals(5, fake.recorded.size)
+    }
+
+    @Test
+    fun `V005 rejects missing V004 and conflicting index definitions`() {
+        val noV004 = FakeMongoState()
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[4].execute(noV004.database)
+        }
+
+        val conflicting =
+            FakeMongoState().apply {
+                recorded += "V004__auth_sessions_user_index"
+                collections += "feature_groups"
+                indexes.getOrPut("feature_groups") { mutableListOf() }.add(
+                    Document("name", "ix_feature_groups_enabled_order")
+                        .append("key", Document("enabled", 1).append("order", 1))
+                        .append("unique", true),
+                )
+            }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[4].execute(conflicting.database)
+        }
     }
 
     private fun noOpLock(): MongoSchemaMigrationLock =
