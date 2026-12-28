@@ -219,7 +219,24 @@ The `features.modules` module (`br.com.brunno.features.modules`) manages the app
   - `GET /app/home/{featureId}`: refreshes a single Home widget (for isolated retry), guarded by `FEATURE_DISABLED` / `FEATURE_ACCESS_DENIED`, returning `404` when `showOnHome=false` and `200` (`status: "OK"`, `summary: null`) when the feature has no summary data yet.
 - **Admin endpoints (`@RolesAllowed("ADMIN")`):** `/admin/feature-groups`, `/admin/features`, `/admin/users/{userId}/features/{featureId}`, and `/admin/features/{featureId}/summaries/{userId}` (rejecting unknown users with `404` and emitting safe audit logs with `actorId`).
 
-**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with eight JUnit checks (`ARCH000`–`ARCH007`) covering `auth`, `users`, `modules`, `shared`, and mandatory class-level `@RequiresFeature` gates on future business feature resources.
+#### Global default HTTP rate limiting (AQK-29)
+
+Every current and future JAX-RS route inherits an automatic in-memory fixed-window rate limiter (`GlobalHttpRateLimitFilter` `@PreMatching` in `br.com.brunno.shared.http`, plus `RouteRateLimitOverrideFilter` for optional `@RateLimit` annotations) enabled by default in `prod` (`%prod.app.http.rate-limit.enabled=true`, `false` in `dev`/`test`). Only `OPTIONS`, `GET`/`HEAD /status` and `GET`/`HEAD /q/health*` are excluded. It runs after AQK-26 active-session verification (`401 SESSION_REVOKED`) and before route matching / RBAC / `@RequiresFeature`. Exceeded limits return **HTTP 429** with `Retry-After`, `Cache-Control: private, no-store`, `Pragma: no-cache`, and `ApiErrorResponse` (`code: "RATE_LIMIT_EXCEEDED"`).
+
+- **Default quotas (60 s):** reads (`GET`/`HEAD`) `120` per account (`sub`) / `300` per verified IP; writes (`POST`/`PUT`/`PATCH`/`DELETE`) `40` per account / `100` per verified IP.
+- **Additive overrides (`@RateLimit`):** optional class/method annotation evaluated **in addition** to the global default (strictly restrictive; validated by `ARCH008`).
+- **Bounded memory (fail-closed):** keys are hashed with a per-process HMAC-SHA256 secret; expired buckets are purged automatically and capacity is capped at `app.http.rate-limit.max-buckets` (`10000`, range `100`–`200000`), returning `429` under saturation. Runs alongside the persisted MongoDB login and avatar rate limiters.
+
+| Property | Environment variable | Default |
+| --- | --- | --- |
+| `app.http.rate-limit.enabled` | `APP_HTTP_RATE_LIMIT_ENABLED` | `true` (`prod`), `false` (`dev`/`test`) |
+| `app.http.rate-limit.read.user.max-requests` / `window-seconds` | `APP_HTTP_RATE_LIMIT_READ_USER_MAX_REQUESTS` / `..._WINDOW_SECONDS` | `120` / `60` |
+| `app.http.rate-limit.read.ip.max-requests` / `window-seconds` | `APP_HTTP_RATE_LIMIT_READ_IP_MAX_REQUESTS` / `..._WINDOW_SECONDS` | `300` / `60` |
+| `app.http.rate-limit.write.user.max-requests` / `window-seconds` | `APP_HTTP_RATE_LIMIT_WRITE_USER_MAX_REQUESTS` / `..._WINDOW_SECONDS` | `40` / `60` |
+| `app.http.rate-limit.write.ip.max-requests` / `window-seconds` | `APP_HTTP_RATE_LIMIT_WRITE_IP_MAX_REQUESTS` / `..._WINDOW_SECONDS` | `100` / `60` |
+| `app.http.rate-limit.max-buckets` | `APP_HTTP_RATE_LIMIT_MAX_BUCKETS` | `10000` |
+
+**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with nine JUnit checks (`ARCH000`–`ARCH008`) covering `auth`, `users`, `modules`, `shared`, mandatory class-level `@RequiresFeature` gates on future business feature resources, and valid `@RateLimit` annotations.
 
 ---
 

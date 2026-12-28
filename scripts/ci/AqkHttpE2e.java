@@ -653,6 +653,35 @@ class AqkHttpE2e {
         System.out.println(prefix + "_HTTP_APP_MODULES=PASS");
     }
 
+    // AQK-29: global default HTTP rate limit active automatically in prod profile.
+    void globalHttpRateLimit(String prefix) throws Exception {
+        phase = "global-rate-limit";
+        // Wait if close to the end of the 60s fixed window so the burst stays in one window.
+        long remaining = 60 - Instant.now().getEpochSecond() % 60;
+        if (remaining <= 10) Thread.sleep((remaining + 1) * 1000);
+        for (int i = 0; i < 10; i++) {
+            check(sendMethod("GET", "/status", null, null).statusCode() == 200);
+        }
+        boolean limited = false;
+        for (int i = 0; i < 310; i++) {
+            var resp = sendMethod("GET", "/profile/me", null, null);
+            if (resp.statusCode() == 429) {
+                var body = json(resp, 429);
+                long retryAfter = Long.parseLong(resp.headers().firstValue("Retry-After").orElse("0"));
+                check("RATE_LIMIT_EXCEEDED".equals(body.path("code").asText())
+                        && retryAfter >= 1
+                        && "private, no-store".equals(resp.headers().firstValue("Cache-Control").orElse(""))
+                        && "no-cache".equals(resp.headers().firstValue("Pragma").orElse("")));
+                limited = true;
+                break;
+            }
+            check(resp.statusCode() == 401);
+        }
+        check(limited);
+        check(sendMethod("GET", "/status", null, null).statusCode() == 200);
+        System.out.println(prefix + "_HTTP_GLOBAL_RATE_LIMIT=PASS");
+    }
+
     String authenticate(Account account) throws Exception {
         return authenticate(account, keys);
     }
@@ -764,6 +793,7 @@ class AqkHttpE2e {
                 phase = "sessions";
                 sessionLifecycle("AQK8", keys, db);
                 appModulesLifecycle("AQK8", keys, db);
+                globalHttpRateLimit("AQK8");
                 check(api.isAlive());
             } finally {
                 api.destroy();
