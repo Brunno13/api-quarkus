@@ -1,6 +1,8 @@
 package br.com.brunno.architecture
 
 import br.com.brunno.shared.features.RequiresFeature
+import br.com.brunno.shared.http.HttpRateLimitQuota
+import br.com.brunno.shared.http.RateLimit
 import com.tngtech.archunit.core.importer.ClassFileImporter
 import com.tngtech.archunit.core.importer.ImportOption
 import com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses
@@ -166,6 +168,35 @@ class ArchitectureRulesTest {
         assertFalse(violations.isNotEmpty(), violations.joinToString("\n"))
     }
 
+    @Test
+    fun `ARCH008 RateLimit annotations must declare positive quota and valid window`() {
+        val violations = mutableListOf<String>()
+        for (javaClass in productionClasses) {
+            if (javaClass.isAnnotatedWith(RateLimit::class.java)) {
+                val limit = javaClass.getAnnotationOfType(RateLimit::class.java)
+                if (limit.maxRequests <= 0 ||
+                    limit.windowSeconds !in HttpRateLimitQuota.MIN_WINDOW_SECONDS..HttpRateLimitQuota.MAX_WINDOW_SECONDS
+                ) {
+                    violations +=
+                        "${javaClass.fullName}: invalid @RateLimit(${limit.maxRequests}, ${limit.windowSeconds})"
+                }
+            }
+            for (method in javaClass.methods) {
+                if (method.isAnnotatedWith(RateLimit::class.java)) {
+                    val limit = method.getAnnotationOfType(RateLimit::class.java)
+                    if (limit.maxRequests <= 0 ||
+                        limit.windowSeconds !in
+                        HttpRateLimitQuota.MIN_WINDOW_SECONDS..HttpRateLimitQuota.MAX_WINDOW_SECONDS
+                    ) {
+                        violations +=
+                            "${method.fullName}: invalid @RateLimit(${limit.maxRequests}, ${limit.windowSeconds})"
+                    }
+                }
+            }
+        }
+        assertFalse(violations.isNotEmpty(), violations.joinToString("\n"))
+    }
+
     private fun assertNoDependencies(
         sources: Array<String>,
         forbidden: Array<String>,
@@ -209,6 +240,7 @@ class ArchitectureRulesTest {
                 "$ROOT.shared.error",
                 "$ROOT.shared.features",
                 "$ROOT.shared.health",
+                "$ROOT.shared.http",
             )
 
         val productionClasses by lazy {
