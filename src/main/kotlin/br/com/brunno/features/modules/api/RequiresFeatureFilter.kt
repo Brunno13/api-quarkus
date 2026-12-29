@@ -3,6 +3,7 @@ package br.com.brunno.features.modules.api
 import br.com.brunno.shared.features.FeatureAccessDecision
 import br.com.brunno.shared.features.FeatureAccessEvaluator
 import br.com.brunno.shared.features.RequiresFeature
+import br.com.brunno.shared.i18n.MessageKeys
 import io.quarkus.security.identity.SecurityIdentity
 import io.smallrye.jwt.auth.principal.JWTCallerPrincipal
 import jakarta.annotation.Priority
@@ -119,7 +120,7 @@ class RequiresFeatureFilter(
 
     private fun internalError(): Response {
         val status = Response.Status.INTERNAL_SERVER_ERROR
-        return ModuleApiErrors.errorResponse(status, "Module processing failed")
+        return ModuleApiErrors.errorResponse(status, MessageKeys.ERROR_MODULE_PROCESSING_FAILED)
     }
 
     private fun withPrivateHeaders(response: Response): Response =

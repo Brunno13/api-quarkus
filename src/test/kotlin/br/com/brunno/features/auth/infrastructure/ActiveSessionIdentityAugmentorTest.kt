@@ -6,6 +6,7 @@ import br.com.brunno.features.auth.domain.AuthSessionState
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import io.quarkus.security.AuthenticationFailedException
 import io.quarkus.security.identity.SecurityIdentity
+import io.vertx.core.MultiMap
 import io.vertx.core.http.HttpMethod
 import io.vertx.core.http.HttpServerRequest
 import io.vertx.core.http.HttpServerResponse
@@ -58,6 +59,32 @@ class ActiveSessionIdentityAugmentorTest {
         assertEquals(
             """{"title":"Unauthorized","status":401,"code":"SESSION_REVOKED","detail":"Session is no longer active"}""",
             revokedCtx.body,
+        )
+    }
+
+    @Test
+    fun `localizes SESSION_REVOKED in pt-BR and preserves existing Vary header`() {
+        val revokedState =
+            AuthSessionState(
+                id = sessionId,
+                userId = userId,
+                status = AuthSessionStatus.REVOKED,
+                absoluteExpiresAt = now.plusSeconds(3600),
+                idleExpiresAt = now.plusSeconds(1800),
+            )
+        val ctx = recordingRoutingContext("GET", "/profile/me", acceptLanguage = "pt-BR", initialVary = "Origin")
+        val identity = jwtIdentity(userId.toString(), sessionId.toString(), ctx.context)
+        val augmentor = ActiveSessionIdentityAugmentor(stateRepo { revokedState }, clock)
+        assertThrows(AuthenticationFailedException::class.java) {
+            augmentor.validate(identity)
+        }
+        assertEquals(401, ctx.statusCode)
+        assertEquals("pt-BR", ctx.headers["Content-Language"])
+        assertEquals("Origin, Accept-Language", ctx.headers["Vary"])
+        assertEquals(
+            """{"title":"Unauthorized","status":401,"code":"SESSION_REVOKED",""" +
+                """"detail":"A sessão não está mais ativa"}""",
+            ctx.body,
         )
     }
 
@@ -240,47 +267,17 @@ class ActiveSessionIdentityAugmentorTest {
     private fun recordingRoutingContext(
         method: String,
         path: String,
+        acceptLanguage: String? = null,
+        initialVary: String? = null,
     ): RecordingRoutingContext {
         val holder = RecordingRoutingContext()
-        var ended = false
-        val response =
-            Proxy.newProxyInstance(
-                HttpServerResponse::class.java.classLoader,
-                arrayOf(HttpServerResponse::class.java),
-            ) { proxy, m, args ->
-                when (m.name) {
-                    "ended" -> {
-                        ended
-                    }
-
-                    "setStatusCode" -> {
-                        holder.statusCode = args?.firstOrNull() as Int
-                        proxy
-                    }
-
-                    "putHeader" -> {
-                        holder.headers[args!![0].toString()] = args[1].toString()
-                        proxy
-                    }
-
-                    "end" -> {
-                        ended = true
-                        holder.body = args?.firstOrNull()?.toString().orEmpty()
-                        null
-                    }
-
-                    else -> {
-                        proxy
-                    }
-                }
-            } as HttpServerResponse
-        val request =
-            Proxy.newProxyInstance(
-                HttpServerRequest::class.java.classLoader,
-                arrayOf(HttpServerRequest::class.java),
-            ) { _, m, _ ->
-                if (m.name == "method") HttpMethod.valueOf(method) else null
-            } as HttpServerRequest
+        val responseHeaders = MultiMap.caseInsensitiveMultiMap()
+        if (initialVary != null) {
+            responseHeaders.add("Vary", initialVary)
+            holder.headers["Vary"] = initialVary
+        }
+        val response = recordingResponseProxy(holder, responseHeaders)
+        val request = recordingRequestProxy(method, acceptLanguage)
         holder.routingContext =
             Proxy.newProxyInstance(
                 RoutingContext::class.java.classLoader,
@@ -295,4 +292,72 @@ class ActiveSessionIdentityAugmentorTest {
             } as RoutingContext
         return holder
     }
+
+    private fun recordingResponseProxy(
+        holder: RecordingRoutingContext,
+        responseHeaders: MultiMap,
+    ): HttpServerResponse {
+        var ended = false
+        return Proxy.newProxyInstance(
+            HttpServerResponse::class.java.classLoader,
+            arrayOf(HttpServerResponse::class.java),
+        ) { proxy, m, args ->
+            when (m.name) {
+                "ended" -> {
+                    ended
+                }
+
+                "headers" -> {
+                    responseHeaders
+                }
+
+                "setStatusCode" -> {
+                    holder.statusCode = args?.firstOrNull() as Int
+                    proxy
+                }
+
+                "putHeader" -> {
+                    val name = args!![0].toString()
+                    val value = args[1].toString()
+                    responseHeaders.set(name, value)
+                    holder.headers[name] = value
+                    proxy
+                }
+
+                "end" -> {
+                    ended = true
+                    holder.body = args?.firstOrNull()?.toString().orEmpty()
+                    null
+                }
+
+                else -> {
+                    proxy
+                }
+            }
+        } as HttpServerResponse
+    }
+
+    private fun recordingRequestProxy(
+        method: String,
+        acceptLanguage: String?,
+    ): HttpServerRequest =
+        Proxy.newProxyInstance(
+            HttpServerRequest::class.java.classLoader,
+            arrayOf(HttpServerRequest::class.java),
+        ) { _, m, args ->
+            when (m.name) {
+                "method" -> {
+                    HttpMethod.valueOf(method)
+                }
+
+                "getHeader" -> {
+                    val headerName = args?.firstOrNull()?.toString()
+                    if (headerName.equals("Accept-Language", ignoreCase = true)) acceptLanguage else null
+                }
+
+                else -> {
+                    null
+                }
+            }
+        } as HttpServerRequest
 }

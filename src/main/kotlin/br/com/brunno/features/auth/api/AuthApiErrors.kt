@@ -3,6 +3,7 @@ package br.com.brunno.features.auth.api
 import br.com.brunno.features.auth.application.InvalidSessionException
 import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.shared.error.ApiErrorResponse
+import br.com.brunno.shared.i18n.MessageKeys
 import io.quarkus.security.identity.SecurityIdentity
 import io.vertx.core.http.HttpServerRequest
 import jakarta.ws.rs.WebApplicationException
@@ -50,15 +51,15 @@ internal object AuthApiErrors {
 
     fun errorResponse(
         status: Response.Status,
-        detail: String,
+        detailKey: String,
     ): Response =
         Response
             .status(status)
             .type(MediaType.APPLICATION_JSON_TYPE)
-            .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
+            .entity(ApiErrorResponse.localized(status.reasonPhrase, status.statusCode, detailKey))
             .build()
 
-    fun badRequest(detail: String): Response = errorResponse(Response.Status.BAD_REQUEST, detail)
+    fun badRequest(detailKey: String): Response = errorResponse(Response.Status.BAD_REQUEST, detailKey)
 
     // The Quarkus JSON reader also wraps malformed input in a plain
     // WebApplicationException; only the known statuses get specific details.
@@ -73,11 +74,11 @@ internal object AuthApiErrors {
             }
 
             Response.Status.NOT_ACCEPTABLE.statusCode -> {
-                errorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
+                errorResponse(Response.Status.NOT_ACCEPTABLE, MessageKeys.ERROR_COMMON_NOT_ACCEPTABLE)
             }
 
             Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
-                errorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
+                errorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, MessageKeys.ERROR_COMMON_UNSUPPORTED_MEDIA_TYPE)
             }
 
             else -> {

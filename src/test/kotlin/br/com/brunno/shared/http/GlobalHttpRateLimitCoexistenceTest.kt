@@ -8,6 +8,7 @@ import br.com.brunno.support.InMemoryFeatureDefinitionRepository
 import br.com.brunno.support.InMemoryFeatureGroupRepository
 import br.com.brunno.support.InMemoryFeatureSummaryRepository
 import br.com.brunno.support.InMemoryFeatureSummarySource
+import br.com.brunno.support.InMemoryI18nMessageRepository
 import br.com.brunno.support.InMemoryUserFeaturePermissionRepository
 import br.com.brunno.support.TestAuthSessionRepository
 import br.com.brunno.support.TestTokenIssuer
@@ -52,6 +53,7 @@ class GlobalRateLimitCoexistenceTestProfile : QuarkusTestProfile {
             InMemoryUserFeaturePermissionRepository::class.java,
             InMemoryFeatureSummaryRepository::class.java,
             InMemoryFeatureSummarySource::class.java,
+            InMemoryI18nMessageRepository::class.java,
         )
 }
 
@@ -134,13 +136,13 @@ class GlobalHttpRateLimitCoexistenceTest {
 
     @Test
     fun `global rate limit coexists with RequiresFeature gate`() {
-        groups.save(FeatureGroup("daily", "Dia a dia", order = 1, enabled = true))
+        groups.save(FeatureGroup("daily", "group.daily.title", order = 1, enabled = true))
         features.save(
             FeatureDefinition(
                 id = "reports",
                 groupId = "daily",
-                title = "Relatorios",
-                description = "KPIs",
+                titleKey = "feature.reports.title",
+                descriptionKey = "feature.reports.desc",
                 icon = "chart",
                 order = 1,
                 enabled = true,
@@ -162,9 +164,12 @@ class GlobalHttpRateLimitCoexistenceTest {
         given()
             .auth()
             .oauth2(activeJwt)
+            .header("Accept-Language", "pt-BR")
             .get("/test-features/reports")
             .then()
             .statusCode(429)
+            .header("Content-Language", equalTo("pt-BR"))
             .body("code", equalTo("RATE_LIMIT_EXCEEDED"))
+            .body("detail", equalTo("Muitas requisições"))
     }
 }

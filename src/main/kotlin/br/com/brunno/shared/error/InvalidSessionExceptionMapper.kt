@@ -1,6 +1,7 @@
 package br.com.brunno.shared.error
 
 import br.com.brunno.features.auth.application.InvalidSessionException
+import br.com.brunno.shared.i18n.MessageKeys
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.ext.ExceptionMapper
@@ -13,10 +14,10 @@ class InvalidSessionExceptionMapper : ExceptionMapper<InvalidSessionException> {
             .status(Response.Status.UNAUTHORIZED)
             .type(MediaType.APPLICATION_JSON)
             .entity(
-                ApiErrorResponse(
+                ApiErrorResponse.localized(
                     title = "Unauthorized",
                     status = 401,
-                    detail = exception.reason,
+                    detailKey = MessageKeys.sessionReasonKey(exception.reason),
                 ),
             ).build()
 }

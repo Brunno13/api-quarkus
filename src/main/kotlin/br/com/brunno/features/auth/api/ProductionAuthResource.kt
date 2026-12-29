@@ -9,6 +9,7 @@ import br.com.brunno.features.auth.application.LoginRateLimitExceededException
 import br.com.brunno.shared.error.ApiErrorResponse
 import br.com.brunno.shared.error.InvalidCredentialsExceptionMapper
 import br.com.brunno.shared.error.LoginRateLimitExceededExceptionMapper
+import br.com.brunno.shared.i18n.MessageKeys
 import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.quarkus.arc.profile.IfBuildProfile
 import io.vertx.core.http.HttpServerRequest
@@ -129,11 +130,14 @@ class ProductionAuthResource(
             }
         }
 
-    private fun invalidRequest(): Response = AuthApiErrors.badRequest("Invalid login request")
+    private fun invalidRequest(): Response = AuthApiErrors.badRequest(MessageKeys.ERROR_AUTH_INVALID_LOGIN_REQUEST)
 
     private fun failedLogin(): Response {
         log.error("Login processing failed")
-        return AuthApiErrors.errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Login processing failed")
+        return AuthApiErrors.errorResponse(
+            Response.Status.INTERNAL_SERVER_ERROR,
+            MessageKeys.ERROR_AUTH_LOGIN_PROCESSING_FAILED,
+        )
     }
 
     private companion object {

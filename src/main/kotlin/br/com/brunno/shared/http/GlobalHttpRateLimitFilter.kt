@@ -1,6 +1,7 @@
 package br.com.brunno.shared.http
 
 import br.com.brunno.shared.error.ApiErrorResponse
+import br.com.brunno.shared.i18n.MessageKeys
 import io.netty.util.NetUtil
 import io.quarkus.security.identity.SecurityIdentity
 import io.vertx.core.http.HttpServerRequest
@@ -231,10 +232,10 @@ internal object HttpRateLimitFilterSupport {
             .header(PRAGMA_HEADER, NO_CACHE)
             .type(MediaType.APPLICATION_JSON_TYPE)
             .entity(
-                ApiErrorResponse(
+                ApiErrorResponse.localized(
                     title = Response.Status.TOO_MANY_REQUESTS.reasonPhrase,
                     status = Response.Status.TOO_MANY_REQUESTS.statusCode,
-                    detail = "Too many requests",
+                    detailKey = MessageKeys.ERROR_COMMON_RATE_LIMIT_EXCEEDED,
                     code = RATE_LIMIT_EXCEEDED_CODE,
                 ),
             ).build()
@@ -246,10 +247,10 @@ internal object HttpRateLimitFilterSupport {
             .header(PRAGMA_HEADER, NO_CACHE)
             .type(MediaType.APPLICATION_JSON_TYPE)
             .entity(
-                ApiErrorResponse(
+                ApiErrorResponse.localized(
                     title = Response.Status.INTERNAL_SERVER_ERROR.reasonPhrase,
                     status = Response.Status.INTERNAL_SERVER_ERROR.statusCode,
-                    detail = "Request processing failed",
+                    detailKey = MessageKeys.ERROR_COMMON_INTERNAL,
                 ),
             ).build()
 }

@@ -10,6 +10,8 @@ import br.com.brunno.features.modules.domain.StoredFeatureSummary
 import br.com.brunno.features.modules.domain.UserFeaturePermission
 import br.com.brunno.features.modules.domain.UserFeaturePermissionRepository
 import br.com.brunno.shared.features.RequiresFeature
+import br.com.brunno.shared.i18n.I18nEntry
+import br.com.brunno.shared.i18n.I18nMessageRepository
 import io.quarkus.security.Authenticated
 import io.quarkus.test.junit.QuarkusTestProfile
 import jakarta.enterprise.context.ApplicationScoped
@@ -40,6 +42,7 @@ class ModulesApiTestProfile : QuarkusTestProfile {
             InMemoryUserFeaturePermissionRepository::class.java,
             InMemoryFeatureSummaryRepository::class.java,
             InMemoryFeatureSummarySource::class.java,
+            InMemoryI18nMessageRepository::class.java,
         )
 }
 
@@ -212,4 +215,48 @@ class InMemoryFeatureSummarySource : FeatureSummarySource {
         if (featureId in failing) throw IllegalStateException("provider error")
         return live[featureId]
     }
+}
+
+@Alternative
+@ApplicationScoped
+class InMemoryI18nMessageRepository : I18nMessageRepository {
+    private val items = ConcurrentHashMap<String, I18nEntry>()
+
+    fun reset() = items.clear()
+
+    override fun findAll(): List<I18nEntry> = items.values.toList()
+
+    override fun findByKey(key: String): I18nEntry? = items[key]
+
+    override fun save(entry: I18nEntry): I18nEntry = entry.also { items[it.key] = it }
+
+    override fun seedMissing(
+        entries: List<I18nEntry>,
+        now: java.time.Instant,
+    ): Int {
+        var count = 0
+        for (entry in entries) {
+            val prev = items[entry.key]
+            if (prev == null) {
+                items[entry.key] = entry
+                count += 1
+            } else {
+                val merged = prev.translations.toMutableMap()
+                var changed = false
+                for ((loc, text) in entry.translations) {
+                    if (!merged.containsKey(loc)) {
+                        merged[loc] = text
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    items[entry.key] = prev.copy(translations = merged, system = entry.system)
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    override fun deleteByKey(key: String): Boolean = items.remove(key) != null
 }

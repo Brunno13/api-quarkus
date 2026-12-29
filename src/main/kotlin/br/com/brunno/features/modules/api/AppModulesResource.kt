@@ -3,6 +3,8 @@ package br.com.brunno.features.modules.api
 import br.com.brunno.features.modules.application.GetAppHomeUseCase
 import br.com.brunno.features.modules.application.GetAppMenuUseCase
 import br.com.brunno.shared.error.ApiErrorResponse
+import br.com.brunno.shared.i18n.I18nService
+import br.com.brunno.shared.i18n.RequestLocaleContext
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.security.Authenticated
 import io.quarkus.security.identity.SecurityIdentity
@@ -42,8 +44,15 @@ import org.jboss.resteasy.reactive.server.ServerExceptionMapper
 class AppModulesResource(
     private val getAppMenuUseCase: GetAppMenuUseCase,
     private val getAppHomeUseCase: GetAppHomeUseCase,
+    private val i18nService: I18nService,
+    private val localeContext: RequestLocaleContext,
     private val identity: SecurityIdentity,
 ) {
+    private fun translator(): (String) -> String {
+        val locale = localeContext.locale
+        return { key -> i18nService.translate(key, locale) }
+    }
+
     @GET
     @Path("/menu")
     @Operation(
@@ -61,6 +70,7 @@ class AppModulesResource(
     fun menu(): AppMenuResponse =
         AppMenuResponse.from(
             getAppMenuUseCase.execute(ModuleApiErrors.requireUserId(identity), identity.roles),
+            translator(),
         )
 
     @GET
@@ -79,7 +89,12 @@ class AppModulesResource(
     )
     fun home(): AppHomeResponse =
         AppHomeResponse.from(
-            getAppHomeUseCase.executeAll(ModuleApiErrors.requireUserId(identity), identity.roles),
+            getAppHomeUseCase.executeAll(
+                ModuleApiErrors.requireUserId(identity),
+                identity.roles,
+                localeContext.locale,
+            ),
+            translator(),
         )
 
     @GET
@@ -114,7 +129,13 @@ class AppModulesResource(
         @PathParam("featureId") featureId: String,
     ): HomeWidgetResponse =
         HomeWidgetResponse.from(
-            getAppHomeUseCase.executeSingle(featureId, ModuleApiErrors.requireUserId(identity), identity.roles),
+            getAppHomeUseCase.executeSingle(
+                featureId,
+                ModuleApiErrors.requireUserId(identity),
+                identity.roles,
+                localeContext.locale,
+            ),
+            translator(),
         )
 
     @ServerExceptionMapper

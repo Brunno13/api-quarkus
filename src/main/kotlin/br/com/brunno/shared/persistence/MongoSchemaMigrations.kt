@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in versioned MongoDB migrations (`V001`–`V005`) compatible with
+ * Built-in versioned MongoDB migrations (`V001`–`V006`) compatible with
  * `schema_migrations` and the offline `db/migrations/V00*.js` scripts.
  *
  * Every migration is idempotent: on an already-migrated database it verifies
@@ -28,6 +28,7 @@ object MongoSchemaMigrations {
     private const val V003_ID = "V003__auth_sessions"
     private const val V004_ID = "V004__auth_sessions_user_index"
     private const val V005_ID = "V005__feature_modules"
+    private const val V006_ID = "V006__i18n_messages"
 
     private const val USERS_COLLECTION = "users"
     private const val USERS_EMAIL_INDEX = "ux_users_email"
@@ -52,6 +53,7 @@ object MongoSchemaMigrations {
             V003AuthSessions(),
             V004AuthSessionsUserIndex(),
             V005FeatureModules(),
+            V006I18nMessages(),
         )
 
     private class V001UsersEmailUnique : MongoSchemaMigration {
@@ -534,54 +536,74 @@ object MongoSchemaMigrations {
             }
             if (!exists) database.createCollection(entry.collection)
             val collection = database.getCollection(entry.collection)
-            val indexes = collection.listIndexes().toList()
             var created = false
             for (spec in entry.indexes) {
-                if (ensureIndex(collection, indexes, spec)) created = true
+                if (ensureStandardIndex(id, collection, spec.name, spec.key, spec.unique)) created = true
             }
             return created
         }
-
-        private fun ensureIndex(
-            collection: MongoCollection<Document>,
-            indexes: List<Document>,
-            spec: IndexSpec,
-        ): Boolean {
-            val existing = indexes.find { it.getString("name") == spec.name }
-            if (existing != null && !matchesSpec(existing, spec)) {
-                fail(id, "conflicting index definition: ${spec.name}")
-            }
-            val sameKeyOther = indexes.find { it.getString("name") != spec.name && sameKey(it, spec.key) }
-            if (sameKeyOther != null) {
-                fail(
-                    id,
-                    "conflicting index definition: unexpected same-key index (${sameKeyOther.getString("name")})",
-                )
-            }
-            if (existing != null) return false
-            val options = IndexOptions().name(spec.name).apply { if (spec.unique) unique(true) }
-            collection.createIndex(spec.key, options)
-            val verified = collection.listIndexes().toList().find { it.getString("name") == spec.name }
-            if (verified == null || !matchesSpec(verified, spec)) {
-                fail(id, "conflicting index definition: ${spec.name}")
-            }
-            return true
-        }
-
-        private fun sameKey(
-            index: Document,
-            expected: Document,
-        ): Boolean {
-            val actual = index["key"] as? Document ?: return false
-            return actual.keys.toList() == expected.keys.toList() &&
-                expected.keys.all { k -> actual.intValue(k) == expected.intValue(k) }
-        }
-
-        private fun matchesSpec(
-            index: Document,
-            spec: IndexSpec,
-        ): Boolean = sameKey(index, spec.key) && hasStandardIndexOptions(index, unique = spec.unique)
     }
+
+    private class V006I18nMessages : MongoSchemaMigration {
+        override val id: String = V006_ID
+
+        override fun execute(database: MongoDatabase): MigrationOutcome {
+            requirePrevious(database, id, V005_ID)
+            val alreadyApplied = ensureOrRequireCollection(database, id, "i18n_messages")
+            var changed = false
+            val collection = database.getCollection("i18n_messages")
+            val key = Document("system", 1)
+            val indexName = "ix_i18n_messages_system"
+            if (ensureStandardIndex(id, collection, indexName, key, unique = false)) {
+                changed = true
+            }
+            if (!alreadyApplied) {
+                recordApplied(database, id)
+                changed = true
+            }
+            return if (alreadyApplied && !changed) MigrationOutcome.ALREADY_APPLIED else MigrationOutcome.APPLIED
+        }
+    }
+
+    private fun ensureStandardIndex(
+        migrationId: String,
+        collection: MongoCollection<Document>,
+        indexName: String,
+        key: Document,
+        unique: Boolean,
+    ): Boolean {
+        val indexes = collection.listIndexes().toList()
+        val existing = indexes.find { it.getString("name") == indexName }
+        if (existing != null && !matchesIndexSpec(existing, key, unique)) {
+            fail(migrationId, "conflicting index definition: $indexName")
+        }
+        val other = indexes.find { it.getString("name") != indexName && matchesIndexKey(it, key) }
+        if (other != null) {
+            fail(migrationId, "conflicting index definition: unexpected same-key index (${other.getString("name")})")
+        }
+        if (existing != null) return false
+        collection.createIndex(key, IndexOptions().name(indexName).apply { if (unique) unique(true) })
+        val verified = collection.listIndexes().toList().find { it.getString("name") == indexName }
+        if (verified == null || !matchesIndexSpec(verified, key, unique)) {
+            fail(migrationId, "conflicting index definition: $indexName")
+        }
+        return true
+    }
+
+    private fun matchesIndexKey(
+        index: Document,
+        expected: Document,
+    ): Boolean {
+        val actual = index["key"] as? Document ?: return false
+        return actual.keys.toList() == expected.keys.toList() &&
+            expected.keys.all { k -> actual.intValue(k) == expected.intValue(k) }
+    }
+
+    private fun matchesIndexSpec(
+        index: Document,
+        expected: Document,
+        unique: Boolean,
+    ): Boolean = matchesIndexKey(index, expected) && hasStandardIndexOptions(index, unique = unique)
 
     private fun fail(
         migrationId: String,

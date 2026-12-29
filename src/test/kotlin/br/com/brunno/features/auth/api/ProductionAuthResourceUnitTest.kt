@@ -268,7 +268,12 @@ class ProductionAuthResourceUnitTest {
     ) {
         assertEquals(expected.status, response.status)
         assertEquals("application/json", response.mediaType.toString())
-        assertEquals(expected, response.entity)
+        val actual = response.entity as ApiErrorResponse
+        assertEquals(expected.title, actual.title)
+        assertEquals(expected.status, actual.status)
+        assertEquals(expected.detail, actual.detail)
+        assertEquals(expected.code, actual.code)
+        assertTrue(!actual.detailKey.isNullOrBlank())
         assertEquals(retryAfter, response.getHeaderString("Retry-After"))
     }
 

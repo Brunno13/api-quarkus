@@ -1,14 +1,19 @@
 package br.com.brunno.features.modules.infrastructure
 
 import br.com.brunno.features.modules.application.EvaluateFeatureAccessUseCase
+import br.com.brunno.features.modules.application.FeatureI18nKeyDirectory
 import br.com.brunno.features.modules.application.FeatureSummarySource
 import br.com.brunno.features.modules.application.FeatureUserLookup
 import br.com.brunno.features.modules.domain.FeatureAccessOutcome
+import br.com.brunno.features.modules.domain.FeatureDefinitionRepository
+import br.com.brunno.features.modules.domain.FeatureGroupRepository
 import br.com.brunno.features.modules.domain.FeatureValidation
 import br.com.brunno.shared.features.FeatureAccessDecision
 import br.com.brunno.shared.features.FeatureAccessEvaluator
 import br.com.brunno.shared.features.FeatureSummaryProvider
 import br.com.brunno.shared.features.FeatureUserDirectory
+import br.com.brunno.shared.i18n.I18nService
+import br.com.brunno.shared.i18n.I18nUsageChecker
 import io.quarkus.arc.DefaultBean
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.runtime.Startup
@@ -101,9 +106,15 @@ class CdiFeatureSummarySource internal constructor(
     override fun summarizeFor(
         featureId: String,
         userId: UUID,
+    ): FeatureSummarySource.LiveSummary? = summarizeFor(featureId, userId, "en")
+
+    override fun summarizeFor(
+        featureId: String,
+        userId: UUID,
+        locale: String,
     ): FeatureSummarySource.LiveSummary? =
         providersByFeatureId[featureId]?.let { provider ->
-            withTimeout { provider.summarizeFor(userId) }?.let { snap ->
+            withTimeout { provider.summarizeFor(userId, locale) }?.let { snap ->
                 FeatureSummarySource.LiveSummary(
                     schemaVersion = snap.schemaVersion,
                     badgeCount = snap.badgeCount,
@@ -185,4 +196,27 @@ class SharedFeatureUserLookup(
         check(directory.isResolvable) { "FeatureUserDirectory is not available" }
         return directory.get().exists(userId)
     }
+}
+
+/** Validates catalog i18n keys against the single centralized dictionary. */
+@ApplicationScoped
+@IfBuildProperty(name = "app.persistence.mongodb.enabled", stringValue = "true")
+class SharedFeatureI18nKeyDirectory(
+    private val i18nService: I18nService,
+) : FeatureI18nKeyDirectory {
+    override fun hasKey(key: String): Boolean = i18nService.hasKey(key)
+}
+
+/** Prevents deleting i18n keys currently referenced by any group or feature. */
+@ApplicationScoped
+@IfBuildProperty(name = "app.persistence.mongodb.enabled", stringValue = "true")
+class ModuleI18nUsageChecker(
+    private val groups: FeatureGroupRepository,
+    private val features: FeatureDefinitionRepository,
+) : I18nUsageChecker {
+    override fun isKeyInUse(key: String): Boolean =
+        groups.findAll().any { it.titleKey == key || it.descriptionKey == key } ||
+            features.findAll().any {
+                it.titleKey == key || it.descriptionKey == key || it.homeActionLabelKey == key
+            }
 }

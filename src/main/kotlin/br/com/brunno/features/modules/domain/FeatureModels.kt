@@ -32,9 +32,7 @@ enum class FeatureBadgeTone(
 }
 
 object FeatureValidation {
-    const val MAX_TITLE_LENGTH = 80
-    const val MAX_DESCRIPTION_LENGTH = 200
-    const val MAX_ACTION_LABEL_LENGTH = 40
+    const val MAX_I18N_KEY_LENGTH = 128
     const val MAX_ROLE_LENGTH = 40
     const val MAX_ROLES_COUNT = 20
     const val MAX_OBJECT_DEPTH = 6
@@ -51,6 +49,7 @@ object FeatureValidation {
         setOf("tasks", "calendar", "inbox", "folder", "chart", "bell", "clock", "help")
 
     private val SLUG_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+    private val I18N_KEY_REGEX = Regex("^[a-z0-9]+(\\.[a-z0-9_]+){1,7}$")
     private val SEMVER_REGEX = Regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
     private val ROLE_REGEX = Regex("^[A-Z][A-Z0-9_]{0,39}$")
 
@@ -65,29 +64,21 @@ object FeatureValidation {
         return trimmed
     }
 
-    fun requireText(
+    fun requireI18nKey(
         value: String,
         field: String,
-        maxLength: Int,
     ): String {
         val trimmed = value.trim()
-        if (trimmed.isEmpty() || trimmed.length > maxLength) {
-            throw InvalidModuleDataException("Invalid $field")
+        if (trimmed.length > MAX_I18N_KEY_LENGTH || !I18N_KEY_REGEX.matches(trimmed)) {
+            throw InvalidModuleDataException("Invalid $field key")
         }
         return trimmed
     }
 
-    fun optionalText(
+    fun optionalI18nKey(
         value: String?,
         field: String,
-        maxLength: Int,
-    ): String? {
-        val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (trimmed.length > maxLength) {
-            throw InvalidModuleDataException("Invalid $field")
-        }
-        return trimmed
-    }
+    ): String? = value?.trim()?.takeIf { it.isNotEmpty() }?.let { requireI18nKey(it, field) }
 
     fun requireSemVer(value: String): String {
         val trimmed = value.trim()
@@ -232,15 +223,15 @@ private object PayloadSanitizer {
 
 data class FeatureGroup(
     val id: String,
-    val title: String,
-    val description: String? = null,
+    val titleKey: String,
+    val descriptionKey: String? = null,
     val order: Int = 0,
     val enabled: Boolean = true,
 ) {
     init {
         FeatureValidation.requireSlug(id, "groupId")
-        FeatureValidation.requireText(title, "title", FeatureValidation.MAX_TITLE_LENGTH)
-        FeatureValidation.optionalText(description, "description", FeatureValidation.MAX_DESCRIPTION_LENGTH)
+        FeatureValidation.requireI18nKey(titleKey, "titleKey")
+        FeatureValidation.optionalI18nKey(descriptionKey, "descriptionKey")
         FeatureValidation.requireOrder(order, "order")
     }
 }
@@ -248,15 +239,15 @@ data class FeatureGroup(
 data class FeatureDefinition(
     val id: String,
     val groupId: String,
-    val title: String,
-    val description: String,
+    val titleKey: String,
+    val descriptionKey: String,
     val icon: String,
     val order: Int = 0,
     val enabled: Boolean = true,
     val minAppVersion: String = "1.0.0",
     val showOnHome: Boolean = false,
     val homeOrder: Int? = null,
-    val homeActionLabel: String? = null,
+    val homeActionLabelKey: String? = null,
     val accessMode: FeatureAccessMode = FeatureAccessMode.ALL_AUTHENTICATED,
     val allowedRoles: Set<String> = emptySet(),
     val config: Map<String, Any?> = emptyMap(),
@@ -264,13 +255,13 @@ data class FeatureDefinition(
     init {
         FeatureValidation.requireSlug(id, "featureId")
         FeatureValidation.requireSlug(groupId, "groupId")
-        FeatureValidation.requireText(title, "title", FeatureValidation.MAX_TITLE_LENGTH)
-        FeatureValidation.requireText(description, "description", FeatureValidation.MAX_DESCRIPTION_LENGTH)
+        FeatureValidation.requireI18nKey(titleKey, "titleKey")
+        FeatureValidation.requireI18nKey(descriptionKey, "descriptionKey")
         FeatureValidation.requireSlug(icon, "icon")
         FeatureValidation.requireOrder(order, "order")
         FeatureValidation.requireSemVer(minAppVersion)
         homeOrder?.let { FeatureValidation.requireOrder(it, "homeOrder") }
-        FeatureValidation.optionalText(homeActionLabel, "homeActionLabel", FeatureValidation.MAX_ACTION_LABEL_LENGTH)
+        FeatureValidation.optionalI18nKey(homeActionLabelKey, "homeActionLabelKey")
         FeatureValidation.requireRoles(allowedRoles)
         FeatureValidation.validatePayloadMap(config, "config")
     }

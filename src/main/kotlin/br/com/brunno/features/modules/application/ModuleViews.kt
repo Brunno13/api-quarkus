@@ -26,6 +26,12 @@ interface FeatureSummarySource {
         userId: UUID,
     ): LiveSummary?
 
+    fun summarizeFor(
+        featureId: String,
+        userId: UUID,
+        locale: String,
+    ): LiveSummary? = summarizeFor(featureId, userId)
+
     fun hasProvider(featureId: String): Boolean
 }
 
@@ -34,10 +40,15 @@ fun interface FeatureUserLookup {
     fun exists(userId: UUID): Boolean
 }
 
+/** Application port validating that referenced catalog i18n keys exist. */
+fun interface FeatureI18nKeyDirectory {
+    fun hasKey(key: String): Boolean
+}
+
 data class MenuItemView(
     val featureId: String,
-    val title: String,
-    val description: String,
+    val titleKey: String,
+    val descriptionKey: String,
     val icon: String,
     val order: Int,
     val minAppVersion: String,
@@ -47,8 +58,8 @@ data class MenuItemView(
 
 data class MenuGroupView(
     val id: String,
-    val title: String,
-    val description: String?,
+    val titleKey: String,
+    val descriptionKey: String?,
     val order: Int,
     val items: List<MenuItemView>,
 )
@@ -65,9 +76,9 @@ enum class HomeWidgetStatus {
 
 data class HomeWidgetView(
     val featureId: String,
-    val title: String,
+    val titleKey: String,
     val icon: String,
-    val actionLabel: String?,
+    val actionLabelKey: String?,
     val order: Int,
     val minAppVersion: String,
     val status: HomeWidgetStatus,

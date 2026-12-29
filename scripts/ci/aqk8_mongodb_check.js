@@ -27,6 +27,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
         "V003__auth_sessions",
         "V004__auth_sessions_user_index",
         "V005__feature_modules",
+        "V006__i18n_messages",
     ]) {
         requireCheck(migrations.countDocuments({ _id: id }) === 1, "Missing migration record");
     }
@@ -57,18 +58,19 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
             userStatus.expireAfterSeconds === undefined,
         "Missing or invalid session user index",
     );
-    const v005Specs = [
-        ["feature_groups", "ix_feature_groups_enabled_order", { enabled: 1, order: 1 }, false],
-        ["features", "ix_features_group_enabled_order", { groupId: 1, enabled: 1, order: 1 }, false],
-        ["features", "ix_features_home_enabled_order", { showOnHome: 1, enabled: 1, homeOrder: 1, order: 1 }, false],
-        ["user_feature_permissions", "ux_user_feature_permissions_user_feature", { userId: 1, featureId: 1 }, true],
-        ["user_feature_permissions", "ix_user_feature_permissions_feature", { featureId: 1 }, false],
-        ["feature_summaries", "ux_feature_summaries_user_feature", { userId: 1, featureId: 1 }, true],
-        ["feature_summaries", "ix_feature_summaries_feature", { featureId: 1 }, false],
+    const catalogSpecs = [
+        ["V005", "feature_groups", "ix_feature_groups_enabled_order", { enabled: 1, order: 1 }, false],
+        ["V005", "features", "ix_features_group_enabled_order", { groupId: 1, enabled: 1, order: 1 }, false],
+        ["V005", "features", "ix_features_home_enabled_order", { showOnHome: 1, enabled: 1, homeOrder: 1, order: 1 }, false],
+        ["V005", "user_feature_permissions", "ux_user_feature_permissions_user_feature", { userId: 1, featureId: 1 }, true],
+        ["V005", "user_feature_permissions", "ix_user_feature_permissions_feature", { featureId: 1 }, false],
+        ["V005", "feature_summaries", "ux_feature_summaries_user_feature", { userId: 1, featureId: 1 }, true],
+        ["V005", "feature_summaries", "ix_feature_summaries_feature", { featureId: 1 }, false],
+        ["V006", "i18n_messages", "ix_i18n_messages_system", { system: 1 }, false],
     ];
     const collectionNames = database.getCollectionNames();
-    for (const [colName, idxName, expectedKey, expectedUnique] of v005Specs) {
-        requireCheck(collectionNames.includes(colName), "Missing V005 collection: " + colName);
+    for (const [version, colName, idxName, expectedKey, expectedUnique] of catalogSpecs) {
+        requireCheck(collectionNames.includes(colName), "Missing " + version + " collection: " + colName);
         const found = database.getCollection(colName).getIndexes().find(index => index.name === idxName);
         const expectedKeys = Object.keys(expectedKey);
         requireCheck(
@@ -80,7 +82,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
                 (found.hidden ?? false) === false &&
                 found.partialFilterExpression === undefined &&
                 found.expireAfterSeconds === undefined,
-            "Missing or invalid V005 index: " + colName + "." + idxName,
+            "Missing or invalid " + version + " index: " + colName + "." + idxName,
         );
     }
 }

@@ -12,6 +12,7 @@ import br.com.brunno.features.modules.domain.FeatureGroupRepository
 import br.com.brunno.features.modules.domain.FeatureNotFoundException
 import br.com.brunno.features.modules.domain.FeatureSummaryRepository
 import br.com.brunno.features.modules.domain.HomeWidgetNotFoundException
+import br.com.brunno.features.modules.domain.InvalidModuleDataException
 import br.com.brunno.features.modules.domain.ModuleConflictException
 import br.com.brunno.features.modules.domain.ModuleUserNotFoundException
 import br.com.brunno.features.modules.domain.StoredFeatureSummary
@@ -34,6 +35,7 @@ class FeatureModulesUseCasesTest {
     private val adminId = UUID.fromString("00000000-0000-0000-0000-000000000502")
     private val unknownUserId = UUID.fromString("00000000-0000-0000-0000-000000000599")
     private val knownUsers = FeatureUserLookup { id -> id == userId || id == adminId }
+    private val allKeys = FeatureI18nKeyDirectory { key -> key != "missing.key" }
 
     private fun resolverFor(store: TestModuleStores) =
         FeatureAccessResolver(
@@ -44,44 +46,7 @@ class FeatureModulesUseCasesTest {
 
     @Test
     fun `menu orders groups and items, omits unauthorized disabled and empty groups, and keeps minAppVersion`() {
-        val store = TestModuleStores()
-        store.groups.save(FeatureGroup("support", "Suporte", order = 3))
-        store.groups.save(FeatureGroup("daily", "Dia a dia", order = 1))
-        store.groups.save(FeatureGroup("hidden", "Oculto", order = 2, enabled = false))
-        store.groups.save(FeatureGroup("empty", "Vazio", order = 4))
-
-        store.features.save(
-            FeatureDefinition("calendar", "daily", "Agenda", "Eventos", "calendar", order = 2, minAppVersion = "9.9.0"),
-        )
-        store.features.save(
-            FeatureDefinition("tasks", "daily", "Tarefas", "Rotina", "tasks", order = 1, minAppVersion = "1.2.0"),
-        )
-        store.features.save(
-            FeatureDefinition(
-                "secret",
-                "daily",
-                "Restrito",
-                "Bloqueado",
-                "chart",
-                order = 3,
-                accessMode = FeatureAccessMode.RESTRICTED,
-            ),
-        )
-        store.features.save(
-            FeatureDefinition("off", "support", "Desativada", "Fora do ar", "help", order = 1, enabled = false),
-        )
-        store.summaries.save(
-            StoredFeatureSummary(
-                userId,
-                "tasks",
-                1,
-                badgeCount = 3,
-                badgeTone = "success",
-                updatedAt = now,
-                summary = emptyMap(),
-            ),
-        )
-
+        val store = buildMenuOrderingStore()
         val menu =
             GetAppMenuUseCase(resolverFor(store), store.summaries, FakeSummarySource(), clock)
                 .execute(userId, setOf("USER"))
@@ -89,6 +54,7 @@ class FeatureModulesUseCasesTest {
         assertEquals(listOf("daily"), menu.groups.map { it.id })
         val items = menu.groups.single().items
         assertEquals(listOf("tasks", "calendar"), items.map { it.featureId })
+        assertEquals("feature.tasks.title", items[0].titleKey)
         assertEquals(3, items[0].badgeCount)
         assertEquals("success", items[0].badgeTone)
         assertEquals("9.9.0", items[1].minAppVersion)
@@ -96,12 +62,55 @@ class FeatureModulesUseCasesTest {
         assertNull(items[1].badgeTone)
     }
 
+    private fun buildMenuOrderingStore(): TestModuleStores {
+        val store = TestModuleStores()
+        store.groups.save(FeatureGroup("support", "group.support.title", order = 3))
+        store.groups.save(FeatureGroup("daily", "group.daily.title", order = 1))
+        store.groups.save(FeatureGroup("hidden", "group.hidden.title", order = 2, enabled = false))
+        store.groups.save(FeatureGroup("empty", "group.empty.title", order = 4))
+        store.features.save(menuFeature("calendar", "daily", order = 2, minAppVersion = "9.9.0"))
+        store.features.save(menuFeature("tasks", "daily", order = 1, minAppVersion = "1.2.0"))
+        store.features.save(menuFeature("secret", "daily", order = 3, accessMode = FeatureAccessMode.RESTRICTED))
+        store.features.save(menuFeature("off", "support", order = 1, enabled = false))
+        store.summaries.save(
+            StoredFeatureSummary(userId, "tasks", 1, badgeCount = 3, badgeTone = "success", now, emptyMap()),
+        )
+        return store
+    }
+
+    private fun menuFeature(
+        id: String,
+        groupId: String,
+        order: Int,
+        enabled: Boolean = true,
+        minAppVersion: String = "1.0.0",
+        accessMode: FeatureAccessMode = FeatureAccessMode.ALL_AUTHENTICATED,
+    ) = FeatureDefinition(
+        id = id,
+        groupId = groupId,
+        titleKey = "feature.$id.title",
+        descriptionKey = "feature.$id.desc",
+        icon = id,
+        order = order,
+        enabled = enabled,
+        minAppVersion = minAppVersion,
+        accessMode = accessMode,
+    )
+
     @Test
     fun `disabled group blocks access evaluation, Home list and Home single`() {
         val store = TestModuleStores()
-        store.groups.save(FeatureGroup("daily", "Dia a dia", order = 1, enabled = false))
+        store.groups.save(FeatureGroup("daily", "group.daily.title", order = 1, enabled = false))
         store.features.save(
-            FeatureDefinition("tasks", "daily", "Tarefas", "Rotina", "tasks", order = 1, showOnHome = true),
+            FeatureDefinition(
+                "tasks",
+                "daily",
+                "feature.tasks.title",
+                "feature.tasks.desc",
+                "tasks",
+                order = 1,
+                showOnHome = true,
+            ),
         )
         store.summaries.save(StoredFeatureSummary(userId, "tasks", 1, 1, null, now, mapOf("count" to 1)))
 
@@ -119,10 +128,19 @@ class FeatureModulesUseCasesTest {
     @Test
     fun `home prefers live provider over fallback and isolates failing or invalid widgets`() {
         val store = TestModuleStores()
-        store.groups.save(FeatureGroup("daily", "Dia a dia", order = 1))
+        store.groups.save(FeatureGroup("daily", "group.daily.title", order = 1))
         listOf("tasks" to 1, "reports" to 2, "badtone" to 3, "docs" to 4).forEach { (id, order) ->
             store.features.save(
-                FeatureDefinition(id, "daily", id, id, "tasks", order = order, showOnHome = true, homeOrder = order),
+                FeatureDefinition(
+                    id,
+                    "daily",
+                    "feature.$id.title",
+                    "feature.$id.desc",
+                    "tasks",
+                    order = order,
+                    showOnHome = true,
+                    homeOrder = order,
+                ),
             )
         }
         store.summaries.save(StoredFeatureSummary(userId, "tasks", 1, 9, null, now, mapOf("origin" to "fallback")))
@@ -134,7 +152,7 @@ class FeatureModulesUseCasesTest {
             )
         val home =
             GetAppHomeUseCase(resolverFor(store), store.summaries, FakeSummarySource(live, setOf("reports")), clock)
-                .executeAll(userId, setOf("USER"))
+                .executeAll(userId, setOf("USER"), "pt-BR")
 
         assertEquals(listOf("tasks", "reports", "badtone", "docs"), home.widgets.map { it.featureId })
         assertEquals(HomeWidgetStatus.OK, home.widgets[0].status)
@@ -149,23 +167,30 @@ class FeatureModulesUseCasesTest {
     @Test
     fun `home single enforces access, showOnHome and returns OK with null summary when empty`() {
         val store = TestModuleStores()
-        store.groups.save(FeatureGroup("daily", "Dia a dia", order = 1))
+        store.groups.save(FeatureGroup("daily", "group.daily.title", order = 1))
         store.features.save(
             FeatureDefinition(
                 "restricted",
                 "daily",
-                "Restrito",
-                "Bloqueado",
+                "feature.restricted.title",
+                "feature.restricted.desc",
                 "inbox",
                 showOnHome = true,
                 accessMode = FeatureAccessMode.RESTRICTED,
             ),
         )
         store.features.save(
-            FeatureDefinition("menuonly", "daily", "Menu", "Sem Home", "help", showOnHome = false),
+            FeatureDefinition("menuonly", "daily", "feature.menu.title", "feature.menu.desc", "help"),
         )
         store.features.save(
-            FeatureDefinition("nodata", "daily", "Sem Dados", "Vazio", "tasks", showOnHome = true),
+            FeatureDefinition(
+                "nodata",
+                "daily",
+                "feature.nodata.title",
+                "feature.nodata.desc",
+                "tasks",
+                showOnHome = true,
+            ),
         )
         val homeUseCase = GetAppHomeUseCase(resolverFor(store), store.summaries, FakeSummarySource(), clock)
 
@@ -187,8 +212,10 @@ class FeatureModulesUseCasesTest {
     @Test
     fun `menu badge provider exception degrades gracefully without failing menu`() {
         val store = TestModuleStores()
-        store.groups.save(FeatureGroup("daily", "Dia a dia", order = 1))
-        store.features.save(FeatureDefinition("tasks", "daily", "Tarefas", "Rotina", "tasks", order = 1))
+        store.groups.save(FeatureGroup("daily", "group.daily.title", order = 1))
+        store.features.save(
+            FeatureDefinition("tasks", "daily", "feature.tasks.title", "feature.tasks.desc", "tasks", order = 1),
+        )
 
         val menu =
             GetAppMenuUseCase(
@@ -207,18 +234,27 @@ class FeatureModulesUseCasesTest {
     }
 
     @Test
-    fun `admin catalog and access enforce group integrity, user existence and safe cascade deletes`() {
+    fun `admin catalog and access enforce group integrity, i18n keys, user existence and safe cascade deletes`() {
         val store = TestModuleStores()
-        val catalog = ManageFeatureCatalogUseCase(store.groups, store.features, store.permissions, store.summaries)
+        val catalog =
+            ManageFeatureCatalogUseCase(store.groups, store.features, store.permissions, store.summaries, allKeys)
         val access = ManageFeatureAccessUseCase(store.features, store.permissions, store.summaries, knownUsers, clock)
 
+        assertThrows(InvalidModuleDataException::class.java) {
+            catalog.saveGroup(FeatureGroup("bad", "missing.key", order = 1))
+        }
         assertThrows(FeatureGroupNotFoundException::class.java) {
-            catalog.saveFeature(FeatureDefinition("tasks", "daily", "Tarefas", "Rotina", "tasks"))
+            catalog.saveFeature(
+                FeatureDefinition("tasks", "daily", "feature.tasks.title", "feature.tasks.desc", "tasks"),
+            )
         }
         assertThrows(FeatureNotFoundException::class.java) { access.grant(userId, "tasks", adminId) }
 
-        catalog.saveGroup(FeatureGroup("daily", "Dia a dia", order = 1))
-        catalog.saveFeature(FeatureDefinition("tasks", "daily", "Tarefas", "Rotina", "tasks"))
+        catalog.saveGroup(FeatureGroup("daily", "group.daily.title", order = 1))
+        assertThrows(InvalidModuleDataException::class.java) {
+            catalog.saveFeature(FeatureDefinition("tasks", "daily", "missing.key", "feature.tasks.desc", "tasks"))
+        }
+        catalog.saveFeature(FeatureDefinition("tasks", "daily", "feature.tasks.title", "feature.tasks.desc", "tasks"))
         assertThrows(ModuleConflictException::class.java) { catalog.deleteGroup("daily") }
         assertThrows(ModuleUserNotFoundException::class.java) { access.grant(unknownUserId, "tasks", adminId) }
         assertThrows(ModuleUserNotFoundException::class.java) {

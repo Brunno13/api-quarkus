@@ -40,11 +40,12 @@ class HttpSecurityPolicy(
         require(cors.methods().orElse(emptyList()).toSet() == setOf("GET", "POST", "PUT", "DELETE")) {
             "CORS methods must match the API contract"
         }
-        require(cors.headers().orElse(emptyList()).toSet() == setOf("Authorization", "Content-Type")) {
+        val expectedHeaders = setOf("Authorization", "Content-Type", "Accept-Language")
+        require(cors.headers().orElse(emptyList()).toSet() == expectedHeaders) {
             "CORS request headers must match the API contract"
         }
-        require(cors.exposedHeaders().orElse(emptyList()).toSet() == setOf("Retry-After")) {
-            "CORS must expose only Retry-After"
+        require(cors.exposedHeaders().orElse(emptyList()).toSet() == setOf("Retry-After", "Content-Language")) {
+            "CORS must expose only Retry-After and Content-Language"
         }
         val production = LaunchMode.current() == LaunchMode.NORMAL
         cors.origins().orElse(emptyList()).forEach { validateOrigin(it, production) }

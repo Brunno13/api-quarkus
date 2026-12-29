@@ -108,7 +108,7 @@ class TrustedHttpBoundaryTest {
             val response = given().header("Origin", origin).get("/status")
             assertEquals(200, response.statusCode)
             assertEquals(origin, response.header("Access-Control-Allow-Origin"))
-            assertEquals("Retry-After", response.header("Access-Control-Expose-Headers"))
+            assertEquals("Retry-After,Content-Language", response.header("Access-Control-Expose-Headers"))
             assertFalse(response.header("Access-Control-Allow-Credentials").equals("true", ignoreCase = true))
         }
     }
@@ -139,12 +139,12 @@ class TrustedHttpBoundaryTest {
             given()
                 .header("Origin", WEB_ORIGIN)
                 .header("Access-Control-Request-Method", "PUT")
-                .header("Access-Control-Request-Headers", "Authorization,Content-Type")
+                .header("Access-Control-Request-Headers", "Authorization,Content-Type,Accept-Language")
                 .options("/users/00000000-0000-0000-0000-000000000001/credentials")
         assertEquals(200, response.statusCode)
         assertEquals(WEB_ORIGIN, response.header("Access-Control-Allow-Origin"))
         assertEquals(setOf("GET", "POST", "PUT", "DELETE"), response.headerValues("Methods"))
-        assertEquals(setOf("Authorization", "Content-Type"), response.headerValues("Headers"))
+        assertEquals(setOf("Authorization", "Content-Type", "Accept-Language"), response.headerValues("Headers"))
     }
 
     @Test

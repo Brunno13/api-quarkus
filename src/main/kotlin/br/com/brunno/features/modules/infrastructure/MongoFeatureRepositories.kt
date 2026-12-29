@@ -48,8 +48,8 @@ class MongoFeatureGroupRepository(
     override fun save(group: FeatureGroup): FeatureGroup {
         val doc =
             Document("_id", group.id)
-                .append("title", group.title)
-                .append("description", group.description)
+                .append("titleKey", group.titleKey)
+                .append("descriptionKey", group.descriptionKey)
                 .append("order", group.order)
                 .append("enabled", group.enabled)
         collection.replaceOne(Filters.eq("_id", group.id), doc, ReplaceOptions().upsert(true))
@@ -60,9 +60,12 @@ class MongoFeatureGroupRepository(
 
     private fun toDomain(doc: Document): FeatureGroup =
         FeatureGroup(
-            id = doc.getString("_id"),
-            title = doc.getString("title"),
-            description = doc.getString("description"),
+            id = checkNotNull(doc.getString("_id")) { "Malformed feature_groups document missing _id" },
+            titleKey =
+                checkNotNull(doc.getString("titleKey")) {
+                    "Legacy or malformed feature_groups document missing titleKey"
+                },
+            descriptionKey = doc.getString("descriptionKey"),
             order = (doc["order"] as Number).toInt(),
             enabled = doc.getBoolean("enabled", true),
         )
@@ -109,15 +112,15 @@ class MongoFeatureDefinitionRepository(
         val doc =
             Document("_id", definition.id)
                 .append("groupId", definition.groupId)
-                .append("title", definition.title)
-                .append("description", definition.description)
+                .append("titleKey", definition.titleKey)
+                .append("descriptionKey", definition.descriptionKey)
                 .append("icon", definition.icon)
                 .append("order", definition.order)
                 .append("enabled", definition.enabled)
                 .append("minAppVersion", definition.minAppVersion)
                 .append("showOnHome", definition.showOnHome)
                 .append("homeOrder", definition.homeOrder)
-                .append("homeActionLabel", definition.homeActionLabel)
+                .append("homeActionLabelKey", definition.homeActionLabelKey)
                 .append("accessMode", definition.accessMode.name)
                 .append("allowedRoles", definition.allowedRoles.sorted())
                 .append("config", MongoFeatureCatalogSupport.toDocument(definition.config))
@@ -129,17 +132,23 @@ class MongoFeatureDefinitionRepository(
 
     private fun toDomain(doc: Document): FeatureDefinition =
         FeatureDefinition(
-            id = doc.getString("_id"),
-            groupId = doc.getString("groupId"),
-            title = doc.getString("title"),
-            description = doc.getString("description"),
-            icon = doc.getString("icon"),
+            id = checkNotNull(doc.getString("_id")) { "Malformed features document missing _id" },
+            groupId = checkNotNull(doc.getString("groupId")) { "Malformed features document missing groupId" },
+            titleKey =
+                checkNotNull(doc.getString("titleKey")) {
+                    "Legacy or malformed features document missing titleKey"
+                },
+            descriptionKey =
+                checkNotNull(doc.getString("descriptionKey")) {
+                    "Legacy or malformed features document missing descriptionKey"
+                },
+            icon = checkNotNull(doc.getString("icon")) { "Malformed features document missing icon" },
             order = (doc["order"] as Number).toInt(),
             enabled = doc.getBoolean("enabled", true),
             minAppVersion = doc.getString("minAppVersion") ?: "1.0.0",
             showOnHome = doc.getBoolean("showOnHome", false),
             homeOrder = (doc["homeOrder"] as? Number)?.toInt(),
-            homeActionLabel = doc.getString("homeActionLabel"),
+            homeActionLabelKey = doc.getString("homeActionLabelKey"),
             accessMode =
                 FeatureAccessMode.valueOf(
                     doc.getString("accessMode") ?: FeatureAccessMode.ALL_AUTHENTICATED.name,

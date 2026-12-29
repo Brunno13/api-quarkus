@@ -76,8 +76,8 @@ class FeatureModelsTest {
             FeatureDefinition(
                 id = "calendar",
                 groupId = "daily",
-                title = "Agenda",
-                description = "Compromissos",
+                titleKey = "feature.calendar.title",
+                descriptionKey = "feature.calendar.description",
                 icon = "calendar",
                 accessMode = FeatureAccessMode.ALL_AUTHENTICATED,
             )
@@ -114,5 +114,9 @@ class FeatureModelsTest {
             FeatureAccessPolicy.evaluate(restrictedDef, true, setOf("USER"), true),
         )
         assertTrue(FeatureValidation.requireRoles(setOf("admin")).contains("ADMIN"))
+        assertEquals("group.daily.title", FeatureValidation.requireI18nKey(" group.daily.title ", "titleKey"))
+        assertThrows(InvalidModuleDataException::class.java) {
+            FeatureValidation.requireI18nKey("Bad Key!", "titleKey")
+        }
     }
 }

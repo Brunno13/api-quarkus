@@ -156,8 +156,8 @@ class GetAppMenuUseCase(
                 items.takeIf { it.isNotEmpty() }?.let {
                     MenuGroupView(
                         id = group.id,
-                        title = group.title,
-                        description = group.description,
+                        titleKey = group.titleKey,
+                        descriptionKey = group.descriptionKey,
                         order = group.order,
                         items = it,
                     )
@@ -175,8 +175,8 @@ class GetAppMenuUseCase(
         val (badgeCount, badgeTone) = resolveMenuBadge(definition.id, userId, fallback)
         return MenuItemView(
             featureId = definition.id,
-            title = definition.title,
-            description = definition.description,
+            titleKey = definition.titleKey,
+            descriptionKey = definition.descriptionKey,
             icon = definition.icon,
             order = definition.order,
             minAppVersion = definition.minAppVersion,
@@ -228,6 +228,7 @@ class GetAppHomeUseCase(
     fun executeAll(
         userId: UUID,
         roles: Set<String>,
+        locale: String = "en",
     ): AppHomeView {
         val fallbackSummaries = summaries.findByUser(userId)
         val widgets =
@@ -236,7 +237,7 @@ class GetAppHomeUseCase(
                 .allowedFeatures
                 .filter { it.showOnHome }
                 .sortedWith(compareBy({ it.homeOrder ?: Int.MAX_VALUE }, { it.order }, { it.id }))
-                .mapNotNull { definition -> buildWidget(definition, userId, fallbackSummaries[definition.id]) }
+                .mapNotNull { definition -> buildWidget(definition, userId, fallbackSummaries[definition.id], locale) }
         return AppHomeView(generatedAt = clock.instant(), widgets = widgets)
     }
 
@@ -249,10 +250,11 @@ class GetAppHomeUseCase(
         featureId: String,
         userId: UUID,
         roles: Set<String>,
+        locale: String = "en",
     ): HomeWidgetView {
         val definition = requireHomeWidgetDefinition(resolver.resolve(featureId, userId, roles))
         val fallback = summaries.findByUserAndFeature(userId, definition.id)
-        return buildWidget(definition, userId, fallback) ?: emptyWidget(definition)
+        return buildWidget(definition, userId, fallback, locale) ?: emptyWidget(definition)
     }
 
     private fun requireHomeWidgetDefinition(resolved: ResolvedFeatureAccess): FeatureDefinition {
@@ -272,11 +274,12 @@ class GetAppHomeUseCase(
         definition: FeatureDefinition,
         userId: UUID,
         fallback: StoredFeatureSummary?,
+        locale: String,
     ): HomeWidgetView? =
         runCatching {
             val resolved =
                 if (summarySource.hasProvider(definition.id)) {
-                    summarySource.summarizeFor(definition.id, userId)
+                    summarySource.summarizeFor(definition.id, userId, locale)
                 } else {
                     fallback?.toLiveSummary()
                 }
@@ -310,9 +313,9 @@ class GetAppHomeUseCase(
     ): HomeWidgetView =
         HomeWidgetView(
             featureId = definition.id,
-            title = definition.title,
+            titleKey = definition.titleKey,
             icon = definition.icon,
-            actionLabel = definition.homeActionLabel,
+            actionLabelKey = definition.homeActionLabelKey,
             order = definition.homeOrder ?: definition.order,
             minAppVersion = definition.minAppVersion,
             status = status,

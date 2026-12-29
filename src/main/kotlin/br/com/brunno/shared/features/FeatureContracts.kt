@@ -77,4 +77,10 @@ interface FeatureSummaryProvider {
     fun badgeToneFor(userId: UUID): String? = null
 
     fun summarizeFor(userId: UUID): FeatureSummarySnapshot?
+
+    /** Locale-aware variant resolved at the HTTP edge (defaults to [summarizeFor]). */
+    fun summarizeFor(
+        userId: UUID,
+        locale: String,
+    ): FeatureSummarySnapshot? = summarizeFor(userId)
 }

@@ -1,6 +1,7 @@
 package br.com.brunno.shared.error
 
 import br.com.brunno.features.auth.application.LoginRateLimitExceededException
+import br.com.brunno.shared.i18n.MessageKeys
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.ext.ExceptionMapper
@@ -14,10 +15,10 @@ class LoginRateLimitExceededExceptionMapper : ExceptionMapper<LoginRateLimitExce
             .type(MediaType.APPLICATION_JSON)
             .header("Retry-After", exception.retryAfterSeconds.toString())
             .entity(
-                ApiErrorResponse(
+                ApiErrorResponse.localized(
                     title = "Too Many Requests",
                     status = 429,
-                    detail = "Too many login attempts",
+                    detailKey = MessageKeys.ERROR_AUTH_TOO_MANY_LOGIN_ATTEMPTS,
                 ),
             ).build()
 }

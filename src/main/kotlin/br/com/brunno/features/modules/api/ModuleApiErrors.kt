@@ -9,14 +9,13 @@ import br.com.brunno.features.modules.domain.InvalidModuleDataException
 import br.com.brunno.features.modules.domain.ModuleConflictException
 import br.com.brunno.features.modules.domain.ModuleUserNotFoundException
 import br.com.brunno.shared.error.ApiErrorResponse
+import br.com.brunno.shared.error.HttpStatusErrorSupport
+import br.com.brunno.shared.i18n.MessageKeys
 import com.fasterxml.jackson.core.JsonProcessingException
-import io.quarkus.security.ForbiddenException
 import io.quarkus.security.UnauthorizedException
 import io.quarkus.security.identity.SecurityIdentity
 import io.smallrye.jwt.auth.principal.JWTCallerPrincipal
 import jakarta.validation.ConstraintViolationException
-import jakarta.ws.rs.WebApplicationException
-import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.jboss.logging.Logger
@@ -37,26 +36,26 @@ internal object ModuleApiErrors {
 
     fun errorResponse(
         status: Response.Status,
-        detail: String,
+        detailKey: String,
         code: String? = null,
     ): Response =
         Response
             .status(status)
             .type(MediaType.APPLICATION_JSON_TYPE)
-            .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail, code))
+            .entity(ApiErrorResponse.localized(status.reasonPhrase, status.statusCode, detailKey, code))
             .build()
 
     fun featureDisabledResponse(): Response =
         errorResponse(
             status = Response.Status.FORBIDDEN,
-            detail = "This feature is currently unavailable",
+            detailKey = MessageKeys.ERROR_FEATURE_DISABLED,
             code = FEATURE_DISABLED_CODE,
         )
 
     fun featureAccessDeniedResponse(): Response =
         errorResponse(
             status = Response.Status.FORBIDDEN,
-            detail = "Access to this feature is not permitted",
+            detailKey = MessageKeys.ERROR_FEATURE_ACCESS_DENIED,
             code = FEATURE_ACCESS_DENIED_CODE,
         )
 
@@ -73,31 +72,31 @@ internal object ModuleApiErrors {
             }
 
             is InvalidModuleDataException -> {
-                errorResponse(Response.Status.BAD_REQUEST, "Invalid module request")
+                errorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_MODULE_INVALID_REQUEST)
             }
 
             is FeatureGroupNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "Feature group not found")
+                errorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_MODULE_GROUP_NOT_FOUND)
             }
 
             is FeatureNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "Feature not found")
+                errorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_MODULE_FEATURE_NOT_FOUND)
             }
 
             is HomeWidgetNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "Home widget not found")
+                errorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_MODULE_HOME_WIDGET_NOT_FOUND)
             }
 
             is ModuleUserNotFoundException -> {
-                errorResponse(Response.Status.NOT_FOUND, "User not found")
+                errorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_MODULE_USER_NOT_FOUND)
             }
 
             is ModuleConflictException -> {
-                errorResponse(Response.Status.CONFLICT, "Feature group still contains features")
+                errorResponse(Response.Status.CONFLICT, MessageKeys.ERROR_MODULE_GROUP_NOT_EMPTY)
             }
 
             is ConstraintViolationException, is JsonProcessingException -> {
-                errorResponse(Response.Status.BAD_REQUEST, "Invalid module request")
+                errorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_MODULE_INVALID_REQUEST)
             }
 
             else -> {
@@ -106,60 +105,15 @@ internal object ModuleApiErrors {
         }
 
     private fun mapFrameworkError(failure: Exception): Response =
-        when (failure) {
-            is UnauthorizedException -> {
-                Response
-                    .status(Response.Status.UNAUTHORIZED)
-                    .header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
-                    .build()
-            }
-
-            is ForbiddenException -> {
-                Response.status(Response.Status.FORBIDDEN).build()
-            }
-
-            is WebApplicationException -> {
-                mapWebStatus(failure)
-            }
-
-            else -> {
-                internalError(failure)
-            }
-        }
-
-    private fun mapWebStatus(failure: WebApplicationException): Response =
-        when (failure.response.status) {
-            Response.Status.BAD_REQUEST.statusCode -> {
-                errorResponse(Response.Status.BAD_REQUEST, "Invalid module request")
-            }
-
-            Response.Status.NOT_FOUND.statusCode -> {
-                errorResponse(Response.Status.NOT_FOUND, "Module resource not found")
-            }
-
-            Response.Status.METHOD_NOT_ALLOWED.statusCode -> {
-                errorResponse(Response.Status.METHOD_NOT_ALLOWED, "HTTP method is not allowed")
-            }
-
-            Response.Status.NOT_ACCEPTABLE.statusCode -> {
-                errorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
-            }
-
-            Response.Status.REQUEST_ENTITY_TOO_LARGE.statusCode -> {
-                Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
-            }
-
-            Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
-                errorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
-            }
-
-            else -> {
-                internalError(failure)
-            }
-        }
+        HttpStatusErrorSupport.mapFrameworkError(
+            failure = failure,
+            badRequestKey = MessageKeys.ERROR_MODULE_INVALID_REQUEST,
+            notFoundKey = MessageKeys.ERROR_MODULE_RESOURCE_NOT_FOUND,
+            fallback = { internalError(failure) },
+        )
 
     private fun internalError(failure: Exception): Response {
         log.errorf("Module processing failed (exception=%s)", failure.javaClass.simpleName)
-        return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Module processing failed")
+        return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, MessageKeys.ERROR_MODULE_PROCESSING_FAILED)
     }
 }
