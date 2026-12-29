@@ -158,7 +158,7 @@ class AqkHttpE2e {
         for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules", "V006__i18n_messages")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
@@ -585,30 +585,53 @@ class AqkHttpE2e {
         String adminJwt = authenticate(admin, signer);
         String userJwt = authenticate(user, signer);
 
-        // USER cannot administer feature catalog.
+        // AQK-30: verify prod auto-seeding populated system keys and protects them from deletion.
+        var seededKey = json(sendMethod("GET", "/admin/i18n/error.session.revoked", null, adminJwt), 200);
+        check(seededKey.path("system").asBoolean()
+                && "A sessão não está mais ativa".equals(seededKey.path("translations").path("pt-BR").asText()));
+        check(sendMethod("DELETE", "/admin/i18n/error.session.revoked", null, adminJwt).statusCode() == 409);
+
+        // AQK-30: seed centralized dictionary keys before creating groups/features.
+        var i18nKeys = Map.of(
+                "group.daily.title", Map.of("en", "Daily", "pt-BR", "Dia a dia"),
+                "group.daily.desc", Map.of("en", "Daily routine", "pt-BR", "Rotina"),
+                "feature.tasks.title", Map.of("en", "Tasks", "pt-BR", "Tarefas"),
+                "feature.tasks.desc", Map.of("en", "Daily tasks", "pt-BR", "Rotina diaria"),
+                "feature.tasks.action", Map.of("en", "View all", "pt-BR", "Ver tudo"),
+                "feature.reports.title", Map.of("en", "Reports", "pt-BR", "Relatorios"),
+                "feature.reports.desc", Map.of("en", "KPIs", "pt-BR", "Indicadores"),
+                "feature.reports.action", Map.of("en", "Details", "pt-BR", "Detalhes"));
+        for (var entry : i18nKeys.entrySet()) {
+            check(sendMethod("PUT", "/admin/i18n/" + entry.getKey(),
+                    JSON.writeValueAsString(Map.of("translations", entry.getValue())),
+                    adminJwt).statusCode() == 200);
+        }
+
+        // USER cannot administer feature catalog or i18n dictionary.
         check(sendMethod("PUT", "/admin/feature-groups/daily",
-                JSON.writeValueAsString(Map.of("title", "Dia a dia", "order", 1, "enabled", true)),
+                JSON.writeValueAsString(Map.of("titleKey", "group.daily.title", "order", 1, "enabled", true)),
                 userJwt).statusCode() == 403);
+        check(sendMethod("GET", "/admin/i18n", null, userJwt).statusCode() == 403);
 
         check(sendMethod("PUT", "/admin/feature-groups/daily",
-                JSON.writeValueAsString(Map.of("title", "Dia a dia", "description", "Rotina", "order", 1, "enabled", true)),
+                JSON.writeValueAsString(Map.of("titleKey", "group.daily.title", "descriptionKey", "group.daily.desc", "order", 1, "enabled", true)),
                 adminJwt).statusCode() == 200);
         check(sendMethod("PUT", "/admin/features/tasks",
                 JSON.writeValueAsString(Map.ofEntries(
-                        Map.entry("groupId", "daily"), Map.entry("title", "Tarefas"),
-                        Map.entry("description", "Rotina diaria"), Map.entry("icon", "tasks"),
+                        Map.entry("groupId", "daily"), Map.entry("titleKey", "feature.tasks.title"),
+                        Map.entry("descriptionKey", "feature.tasks.desc"), Map.entry("icon", "tasks"),
                         Map.entry("order", 1), Map.entry("enabled", true),
                         Map.entry("minAppVersion", "1.2.0"), Map.entry("showOnHome", true),
-                        Map.entry("homeOrder", 1), Map.entry("homeActionLabel", "Ver tudo"),
+                        Map.entry("homeOrder", 1), Map.entry("homeActionLabelKey", "feature.tasks.action"),
                         Map.entry("accessMode", "ALL_AUTHENTICATED"))),
                 adminJwt).statusCode() == 200);
         check(sendMethod("PUT", "/admin/features/reports",
                 JSON.writeValueAsString(Map.ofEntries(
-                        Map.entry("groupId", "daily"), Map.entry("title", "Relatorios"),
-                        Map.entry("description", "KPIs"), Map.entry("icon", "chart"),
+                        Map.entry("groupId", "daily"), Map.entry("titleKey", "feature.reports.title"),
+                        Map.entry("descriptionKey", "feature.reports.desc"), Map.entry("icon", "chart"),
                         Map.entry("order", 2), Map.entry("enabled", true),
                         Map.entry("minAppVersion", "1.2.0"), Map.entry("showOnHome", true),
-                        Map.entry("homeOrder", 2), Map.entry("homeActionLabel", "Detalhes"),
+                        Map.entry("homeOrder", 2), Map.entry("homeActionLabelKey", "feature.reports.action"),
                         Map.entry("accessMode", "RESTRICTED"))),
                 adminJwt).statusCode() == 200);
         check(sendMethod("PUT", "/admin/features/tasks/summaries/" + user.id(),
@@ -619,13 +642,44 @@ class AqkHttpE2e {
 
         var menuResp = sendMethod("GET", "/app/menu", null, userJwt);
         check("private, no-store".equals(menuResp.headers().firstValue("Cache-Control").orElse("")));
+        check("en".equals(menuResp.headers().firstValue("Content-Language").orElse("")));
+        check(menuResp.headers().firstValue("Vary").orElse("").toLowerCase().contains("accept-language"));
         var menu = json(menuResp, 200);
         check(menu.required("groups").size() == 1
+                && "Daily".equals(menu.required("groups").get(0).required("title").textValue())
                 && menu.required("groups").get(0).required("items").size() == 1
-                && "tasks".equals(menu.required("groups").get(0).required("items").get(0).required("featureId").textValue()));
+                && "tasks".equals(menu.required("groups").get(0).required("items").get(0).required("featureId").textValue())
+                && "Tasks".equals(menu.required("groups").get(0).required("items").get(0).required("title").textValue()));
 
-        var denied = sendMethod("GET", "/app/home/reports", null, userJwt);
-        check(json(denied, 403).path("code").asText().equals("FEATURE_ACCESS_DENIED"));
+        var ptMenuReq = HttpRequest.newBuilder(URI.create(BASE + "/app/menu")).timeout(requestTimeout())
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR")
+                .header("Authorization", "Bearer " + userJwt)
+                .GET().build();
+        var ptMenuResp = http.send(ptMenuReq, HttpResponse.BodyHandlers.ofString());
+        check("pt-BR".equals(ptMenuResp.headers().firstValue("Content-Language").orElse("")));
+        check(ptMenuResp.headers().firstValue("Vary").orElse("").toLowerCase().contains("accept-language"));
+        var ptMenu = json(ptMenuResp, 200);
+        check("Dia a dia".equals(ptMenu.required("groups").get(0).required("title").textValue())
+                && "Tarefas".equals(ptMenu.required("groups").get(0).required("items").get(0).required("title").textValue()));
+
+        // AQK-30: live edit invalidates in-memory translation cache immediately.
+        check(sendMethod("PUT", "/admin/i18n/group.daily.title",
+                JSON.writeValueAsString(Map.of("translations", Map.of("en", "Daily", "pt-BR", "Rotina diária"))),
+                adminJwt).statusCode() == 200);
+        var ptMenuUpdated = json(http.send(ptMenuReq, HttpResponse.BodyHandlers.ofString()), 200);
+        check("Rotina diária".equals(ptMenuUpdated.required("groups").get(0).required("title").textValue()));
+
+        var deniedPtReq = HttpRequest.newBuilder(URI.create(BASE + "/app/home/reports")).timeout(requestTimeout())
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR")
+                .header("Authorization", "Bearer " + userJwt)
+                .GET().build();
+        var deniedPtResp = http.send(deniedPtReq, HttpResponse.BodyHandlers.ofString());
+        check("pt-BR".equals(deniedPtResp.headers().firstValue("Content-Language").orElse("")));
+        var deniedPtBody = json(deniedPtResp, 403);
+        check("FEATURE_ACCESS_DENIED".equals(deniedPtBody.path("code").asText())
+                && "Acesso a esta funcionalidade não permitido".equals(deniedPtBody.path("detail").asText()));
 
         check(sendMethod("PUT", "/admin/users/" + user.id() + "/features/reports", "", adminJwt).statusCode() == 200);
         var home = json(sendMethod("GET", "/app/home", null, userJwt), 200);
@@ -637,18 +691,30 @@ class AqkHttpE2e {
         check("OK".equals(singleEmpty.required("status").textValue()) && singleEmpty.path("summary").isNull());
 
         check(sendMethod("PUT", "/admin/feature-groups/daily",
-                JSON.writeValueAsString(Map.of("title", "Dia a dia", "description", "Rotina", "order", 1, "enabled", false)),
+                JSON.writeValueAsString(Map.of("titleKey", "group.daily.title", "descriptionKey", "group.daily.desc", "order", 1, "enabled", false)),
                 adminJwt).statusCode() == 200);
         var disabled = sendMethod("GET", "/app/home/reports", null, userJwt);
         check(json(disabled, 403).path("code").asText().equals("FEATURE_DISABLED"));
 
+        check(sendMethod("DELETE", "/admin/i18n/group.daily.title", null, adminJwt).statusCode() == 409);
         check(sendMethod("DELETE", "/admin/users/" + user.id() + "/features/reports", null, adminJwt).statusCode() == 204);
         check(sendMethod("DELETE", "/admin/features/reports", null, adminJwt).statusCode() == 204);
         check(sendMethod("DELETE", "/admin/features/tasks", null, adminJwt).statusCode() == 204);
         check(sendMethod("DELETE", "/admin/feature-groups/daily", null, adminJwt).statusCode() == 204);
+        for (String key : i18nKeys.keySet()) {
+            check(sendMethod("DELETE", "/admin/i18n/" + key, null, adminJwt).statusCode() == 204);
+        }
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, userJwt).statusCode() == 204);
-        var revokedMenu = sendMethod("GET", "/app/menu", null, userJwt);
-        check(json(revokedMenu, 401).path("code").asText().equals("SESSION_REVOKED"));
+        var revokedPtReq = HttpRequest.newBuilder(URI.create(BASE + "/app/menu")).timeout(requestTimeout())
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR")
+                .header("Authorization", "Bearer " + userJwt)
+                .GET().build();
+        var revokedMenu = http.send(revokedPtReq, HttpResponse.BodyHandlers.ofString());
+        check("pt-BR".equals(revokedMenu.headers().firstValue("Content-Language").orElse("")));
+        var revokedBody = json(revokedMenu, 401);
+        check("SESSION_REVOKED".equals(revokedBody.path("code").asText())
+                && "A sessão não está mais ativa".equals(revokedBody.path("detail").asText()));
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, adminJwt).statusCode() == 204);
         System.out.println(prefix + "_HTTP_APP_MODULES=PASS");
     }

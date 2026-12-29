@@ -82,16 +82,28 @@ def jar_manifest(jar, identity):
 
 def check_application(root, app, identity):
     package = identity["basePackage"].replace(".", "/") + "/"
+    seed_files = {
+        f"i18n/{path.name}": path
+        for path in sorted(Path("src/main/resources/i18n").glob("seed_*.properties"))
+        if path.is_file() and re.fullmatch(r"seed_[a-z]{2,3}(?:_[A-Z]{2})?\.properties", path.name)
+    }
+    require({"i18n/seed_en.properties", "i18n/seed_pt_BR.properties"} <= seed_files.keys(),
+            "missing required i18n seed resources")
     with ZipFile(root / app) as jar:
         jar_manifest(jar, identity)
+        names = set(jar.namelist())
         resources = {"META-INF/MANIFEST.MF", "application.properties", "import.sql",
-                     f"META-INF/{identity['gradleGroup']}_{identity['serviceName']}.kotlin_module"}
-        for name in jar.namelist():
+                     f"META-INF/{identity['gradleGroup']}_{identity['serviceName']}.kotlin_module",
+                     *seed_files.keys()}
+        for name in names:
             require(name.endswith("/") or name in resources
                     or (name.startswith(package) and name.endswith(".class")),
                     "unexpected application resource")
         require(jar.read("application.properties") == Path("src/main/resources/application.properties").read_bytes(),
                 "packaged configuration differs from source")
+        for resource_name, source_path in seed_files.items():
+            require(resource_name in names and jar.read(resource_name) == source_path.read_bytes(),
+                    "packaged i18n seed differs from source")
         status = jar.read(package + "shared/health/StatusResource.class")
         require(status[:4] == b"\xca\xfe\xba\xbe" and int.from_bytes(status[6:8], "big") == 65,
                 "expected Java 21 application bytecode")

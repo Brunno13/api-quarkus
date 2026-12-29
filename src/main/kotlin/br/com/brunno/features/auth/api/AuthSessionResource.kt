@@ -17,6 +17,7 @@ import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.shared.error.ApiErrorResponse
 import br.com.brunno.shared.error.InvalidSessionExceptionMapper
 import br.com.brunno.shared.error.SessionNotFoundExceptionMapper
+import br.com.brunno.shared.i18n.MessageKeys
 import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.security.Authenticated
@@ -262,7 +263,9 @@ class AuthSessionResource(
         @PathParam("id") rawId: String,
     ): Response {
         val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
-        val targetId = canonicalSessionUuid(rawId) ?: return AuthApiErrors.badRequest("Invalid session ID")
+        val targetId =
+            canonicalSessionUuid(rawId)
+                ?: return AuthApiErrors.badRequest(MessageKeys.ERROR_SESSION_INVALID_ID)
         revokeSessionUseCase.execute(userId, sessionId, targetId)
         return Response.noContent().build()
     }
@@ -304,7 +307,7 @@ class AuthSessionResource(
             when (rawIncludeCurrent) {
                 null, "false" -> false
                 "true" -> true
-                else -> return AuthApiErrors.badRequest("Invalid includeCurrent parameter")
+                else -> return AuthApiErrors.badRequest(MessageKeys.ERROR_SESSION_INVALID_INCLUDE_CURRENT)
             }
         val (userId, sessionId) = AuthApiErrors.authenticatedSessionIds(identity)
         revokeAllSessionsUseCase.execute(userId, sessionId, includeCurrent)
@@ -346,11 +349,14 @@ class AuthSessionResource(
             }
         }
 
-    private fun invalidRequest(): Response = AuthApiErrors.badRequest("Invalid refresh request")
+    private fun invalidRequest(): Response = AuthApiErrors.badRequest(MessageKeys.ERROR_AUTH_INVALID_REFRESH_REQUEST)
 
     private fun failedProcessing(): Response {
         log.error("Session processing failed")
-        return AuthApiErrors.errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Session processing failed")
+        return AuthApiErrors.errorResponse(
+            Response.Status.INTERNAL_SERVER_ERROR,
+            MessageKeys.ERROR_SESSION_PROCESSING_FAILED,
+        )
     }
 
     private companion object {

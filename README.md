@@ -236,7 +236,23 @@ Every current and future JAX-RS route inherits an automatic in-memory fixed-wind
 | `app.http.rate-limit.write.ip.max-requests` / `window-seconds` | `APP_HTTP_RATE_LIMIT_WRITE_IP_MAX_REQUESTS` / `..._WINDOW_SECONDS` | `100` / `60` |
 | `app.http.rate-limit.max-buckets` | `APP_HTTP_RATE_LIMIT_MAX_BUCKETS` | `10000` |
 
-**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with nine JUnit checks (`ARCH000`–`ARCH008`) covering `auth`, `users`, `modules`, `shared`, mandatory class-level `@RequiresFeature` gates on future business feature resources, and valid `@RateLimit` annotations.
+#### Centralized internationalization (AQK-30)
+
+Translation mechanics are completely internal to `api-quarkus`: clients send their current locale via the standard HTTP `Accept-Language` header (e.g. `en`, `pt-BR`, `pt`, open to future BCP 47 tags) and always receive already-translated text, along with `Content-Language` and `Vary: Accept-Language` (enabled in CORS).
+
+- **Single MongoDB dictionary (`i18n_messages` · `V006__i18n_messages`):** canonical keys (`^[a-z0-9]+(\.[a-z0-9_]+){1,7}$`) seeded automatically on `prod` startup from bundled UTF-8 classpath resources (`src/main/resources/i18n/seed_en.properties` and `seed_pt_BR.properties`, embedded in Native Image via `quarkus.native.resources.includes=i18n/*.properties`) without overwriting texts already edited in the database.
+- **Edge-only translation & cache:** domain/application layers carry only symbolic keys and optional `{placeholder}` arguments; `RequestLocaleFilter` translates `ApiErrorResponse.detail` (preserving fixed machine `code` and HTTP `title`) and `AppModulesResource` resolves `titleKey`/`descriptionKey`/`homeActionLabelKey` to flat strings at the HTTP boundary. An in-memory snapshot invalidates immediately on `/admin/i18n` writes, refreshes periodically (`app.i18n.cache-refresh-seconds=60`), and falls back to bundled seeds if MongoDB is unavailable.
+- **Admin dictionary endpoints (`@RolesAllowed("ADMIN")`):** `GET /admin/i18n`, `GET /admin/i18n/{key}`, `PUT /admin/i18n/{key}`, and `DELETE /admin/i18n/{key}` (`409` for system or referenced keys). Feature groups (`titleKey`, `descriptionKey?`) and features (`titleKey`, `descriptionKey`, `homeActionLabelKey?`) validate referenced keys exist in `i18n_messages` (clean cutover replacing inline text fields from `v1.8.0`).
+
+| Property | Environment variable | Default |
+| --- | --- | --- |
+| `app.i18n.default-locale` | `APP_I18N_DEFAULT_LOCALE` | `en` |
+| `app.i18n.supported-locales` | `APP_I18N_SUPPORTED_LOCALES` | `en,pt-BR` |
+| `app.i18n.auto-seed` | `APP_I18N_AUTO_SEED` | `true` (`prod`), `false` (`dev`/`test`) |
+| `app.i18n.cache-refresh-enabled` | `APP_I18N_CACHE_REFRESH_ENABLED` | `true` (`prod`), `false` (`dev`/`test`) |
+| `app.i18n.cache-refresh-seconds` | `APP_I18N_CACHE_REFRESH_SECONDS` | `60` |
+
+**Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with nine JUnit checks (`ARCH000`–`ARCH008`) covering `auth`, `users`, `modules`, `shared` (including `shared.i18n`), mandatory class-level `@RequiresFeature` gates on future business feature resources, and valid `@RateLimit` annotations.
 
 ---
 

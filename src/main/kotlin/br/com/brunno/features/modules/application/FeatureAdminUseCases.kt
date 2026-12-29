@@ -8,6 +8,7 @@ import br.com.brunno.features.modules.domain.FeatureGroupRepository
 import br.com.brunno.features.modules.domain.FeatureNotFoundException
 import br.com.brunno.features.modules.domain.FeatureSummaryRepository
 import br.com.brunno.features.modules.domain.FeatureValidation
+import br.com.brunno.features.modules.domain.InvalidModuleDataException
 import br.com.brunno.features.modules.domain.ModuleConflictException
 import br.com.brunno.features.modules.domain.ModuleUserNotFoundException
 import br.com.brunno.features.modules.domain.StoredFeatureSummary
@@ -33,10 +34,21 @@ class ManageFeatureCatalogUseCase(
     private val features: FeatureDefinitionRepository,
     private val permissions: UserFeaturePermissionRepository,
     private val summaries: FeatureSummaryRepository,
+    private val i18nKeys: FeatureI18nKeyDirectory,
 ) {
     fun listGroups(): List<FeatureGroup> = groups.findAll().sortedWith(compareBy({ it.order }, { it.id }))
 
-    fun saveGroup(group: FeatureGroup): FeatureGroup = groups.save(group)
+    /**
+     * Validates that every referenced translation key exists in `i18n_messages`
+     * before persisting. `ADMIN`-only concurrent deletion of an unused key falls
+     * back safely on read without leaking internal keys or rolling back existing
+     * catalog records.
+     */
+    fun saveGroup(group: FeatureGroup): FeatureGroup {
+        requireExistingKey(group.titleKey, "titleKey")
+        group.descriptionKey?.let { requireExistingKey(it, "descriptionKey") }
+        return groups.save(group)
+    }
 
     /**
      * Rejects non-empty groups. A feature saved concurrently into a group being
@@ -66,7 +78,19 @@ class ManageFeatureCatalogUseCase(
         if (groups.findById(definition.groupId) == null) {
             throw FeatureGroupNotFoundException()
         }
+        requireExistingKey(definition.titleKey, "titleKey")
+        requireExistingKey(definition.descriptionKey, "descriptionKey")
+        definition.homeActionLabelKey?.let { requireExistingKey(it, "homeActionLabelKey") }
         return features.save(definition)
+    }
+
+    private fun requireExistingKey(
+        key: String,
+        field: String,
+    ) {
+        if (!i18nKeys.hasKey(key)) {
+            throw InvalidModuleDataException("Unknown $field translation key")
+        }
     }
 
     /**

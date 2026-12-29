@@ -31,28 +31,28 @@ class MongoFeatureCatalogIntegrationTest {
             val groupRepo = MongoFeatureGroupRepository({ client }, name)
             val featureRepo = MongoFeatureDefinitionRepository({ client }, name)
 
-            groupRepo.save(FeatureGroup("daily", "Dia a dia", "Rotina", order = 1, enabled = true))
+            groupRepo.save(FeatureGroup("daily", "group.daily.title", "group.daily.desc", order = 1, enabled = true))
             val saved =
                 featureRepo.save(
                     FeatureDefinition(
                         id = "tasks",
                         groupId = "daily",
-                        title = "Tarefas",
-                        description = "Lembretes",
+                        titleKey = "feature.tasks.title",
+                        descriptionKey = "feature.tasks.desc",
                         icon = "tasks",
                         order = 1,
                         enabled = true,
                         minAppVersion = "1.2.0",
                         showOnHome = true,
                         homeOrder = 1,
-                        homeActionLabel = "Ver tudo",
+                        homeActionLabelKey = "feature.tasks.action",
                         accessMode = FeatureAccessMode.RESTRICTED,
                         allowedRoles = setOf("ADMIN"),
                         config = mapOf("maxItems" to 20),
                     ),
                 )
 
-            assertEquals("Dia a dia", groupRepo.findById("daily")?.title)
+            assertEquals("group.daily.title", groupRepo.findById("daily")?.titleKey)
             val loaded = featureRepo.findById(saved.id)
             assertNotNull(loaded)
             assertEquals("1.2.0", loaded?.minAppVersion)

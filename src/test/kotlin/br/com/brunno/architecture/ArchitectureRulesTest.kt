@@ -241,6 +241,7 @@ class ArchitectureRulesTest {
                 "$ROOT.shared.features",
                 "$ROOT.shared.health",
                 "$ROOT.shared.http",
+                "$ROOT.shared.i18n",
             )
 
         val productionClasses by lazy {

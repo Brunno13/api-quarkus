@@ -1,5 +1,6 @@
 package br.com.brunno.shared.error
 
+import br.com.brunno.shared.i18n.MessageKeys
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.ext.ExceptionMapper
@@ -13,10 +14,10 @@ class UserNotFoundForCredentialProvisioningExceptionMapper : ExceptionMapper<Mis
             .status(Response.Status.NOT_FOUND)
             .type(MediaType.APPLICATION_JSON)
             .entity(
-                ApiErrorResponse(
+                ApiErrorResponse.localized(
                     title = "Not Found",
                     status = 404,
-                    detail = "User not found",
+                    detailKey = MessageKeys.ERROR_AUTH_USER_NOT_FOUND,
                 ),
             ).build()
 }

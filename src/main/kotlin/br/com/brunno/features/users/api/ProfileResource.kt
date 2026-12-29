@@ -20,6 +20,7 @@ import br.com.brunno.features.users.application.UpdateMyProfileNameUseCase
 import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.AvatarStorageUnavailableException
 import br.com.brunno.shared.error.ApiErrorResponse
+import br.com.brunno.shared.i18n.MessageKeys
 import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.security.Authenticated
@@ -280,11 +281,14 @@ class ProfileResource(
                         "Avatar rate-limit check failed (cause=%s)",
                         failure.cause?.javaClass?.simpleName ?: "none",
                     )
-                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
+                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, MessageKeys.ERROR_PROFILE_PROCESSING_FAILED)
                 }
 
                 is AvatarStorageUnavailableException -> {
-                    errorResponse(Response.Status.SERVICE_UNAVAILABLE, "Avatar storage is unavailable")
+                    errorResponse(
+                        Response.Status.SERVICE_UNAVAILABLE,
+                        MessageKeys.ERROR_PROFILE_AVATAR_STORAGE_UNAVAILABLE,
+                    )
                 }
 
                 is AvatarStorageException -> {
@@ -292,7 +296,7 @@ class ProfileResource(
                         "Avatar storage failed (cause=%s)",
                         failure.cause?.javaClass?.simpleName ?: "none",
                     )
-                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
+                    errorResponse(Response.Status.INTERNAL_SERVER_ERROR, MessageKeys.ERROR_PROFILE_PROCESSING_FAILED)
                 }
 
                 is UnauthorizedException, is ForbiddenException, is WebApplicationException -> {
@@ -326,17 +330,17 @@ class ProfileResource(
 
     private fun failedProcessing(failure: Exception): Response {
         log.errorf("Profile processing failed (exception=%s)", failure.javaClass.simpleName)
-        return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Profile processing failed")
+        return errorResponse(Response.Status.INTERNAL_SERVER_ERROR, MessageKeys.ERROR_PROFILE_PROCESSING_FAILED)
     }
 
     private fun errorResponse(
         status: Response.Status,
-        detail: String,
+        detailKey: String,
     ): Response =
         Response
             .status(status)
             .type(MediaType.APPLICATION_JSON_TYPE)
-            .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
+            .entity(ApiErrorResponse.localized(status.reasonPhrase, status.statusCode, detailKey))
             .build()
 
     private companion object {
@@ -355,48 +359,48 @@ private fun RoutingContext.verifiedClientIp(): String =
 private fun mapClientProfileError(failure: Exception): Response? =
     when (failure) {
         is InvalidProfileAccessTokenException -> {
-            jsonErrorResponse(Response.Status.UNAUTHORIZED, "Invalid access token")
+            jsonErrorResponse(Response.Status.UNAUTHORIZED, MessageKeys.ERROR_AUTH_INVALID_TOKEN)
         }
 
         is ProfileUserNotFoundException -> {
-            jsonErrorResponse(Response.Status.NOT_FOUND, "User not found")
+            jsonErrorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_PROFILE_USER_NOT_FOUND)
         }
 
         is ProfileAvatarNotFoundException -> {
-            jsonErrorResponse(Response.Status.NOT_FOUND, "Avatar not found")
+            jsonErrorResponse(Response.Status.NOT_FOUND, MessageKeys.ERROR_PROFILE_AVATAR_NOT_FOUND)
         }
 
         is InvalidAvatarException -> {
-            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid avatar image")
+            jsonErrorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_PROFILE_INVALID_AVATAR)
         }
 
         is InvalidProfileNameException -> {
-            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile name")
+            jsonErrorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_PROFILE_INVALID_NAME)
         }
 
         is ProfileConflictException -> {
-            jsonErrorResponse(Response.Status.CONFLICT, "Profile was modified concurrently")
+            jsonErrorResponse(Response.Status.CONFLICT, MessageKeys.ERROR_PROFILE_CONFLICT)
         }
 
         is ConstraintViolationException, is MismatchedInputException -> {
-            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+            jsonErrorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_PROFILE_INVALID_REQUEST)
         }
 
         else -> {
             if (isFileTooLargeError(failure)) {
                 Response.status(Response.Status.REQUEST_ENTITY_TOO_LARGE).build()
             } else if (isMalformedMultipartError(failure)) {
-                jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+                jsonErrorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_PROFILE_INVALID_REQUEST)
             } else if (failure is AvatarRateLimitExceededException) {
                 Response
                     .status(Response.Status.TOO_MANY_REQUESTS)
                     .header("Retry-After", failure.retryAfterSeconds.toString())
                     .type(MediaType.APPLICATION_JSON_TYPE)
                     .entity(
-                        ApiErrorResponse(
+                        ApiErrorResponse.localized(
                             Response.Status.TOO_MANY_REQUESTS.reasonPhrase,
                             Response.Status.TOO_MANY_REQUESTS.statusCode,
-                            "Too many avatar change attempts",
+                            MessageKeys.ERROR_PROFILE_TOO_MANY_AVATAR_ATTEMPTS,
                         ),
                     ).build()
             } else {
@@ -446,15 +450,15 @@ private fun anyInCauseChain(
 private fun mapWebApplicationError(failure: WebApplicationException): Response? =
     when (failure.response.status) {
         Response.Status.BAD_REQUEST.statusCode -> {
-            jsonErrorResponse(Response.Status.BAD_REQUEST, "Invalid profile request")
+            jsonErrorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_PROFILE_INVALID_REQUEST)
         }
 
         Response.Status.METHOD_NOT_ALLOWED.statusCode -> {
-            jsonErrorResponse(Response.Status.METHOD_NOT_ALLOWED, "HTTP method is not allowed")
+            jsonErrorResponse(Response.Status.METHOD_NOT_ALLOWED, MessageKeys.ERROR_COMMON_METHOD_NOT_ALLOWED)
         }
 
         Response.Status.NOT_ACCEPTABLE.statusCode -> {
-            jsonErrorResponse(Response.Status.NOT_ACCEPTABLE, "Requested response media type is not supported")
+            jsonErrorResponse(Response.Status.NOT_ACCEPTABLE, MessageKeys.ERROR_COMMON_NOT_ACCEPTABLE)
         }
 
         Response.Status.REQUEST_ENTITY_TOO_LARGE.statusCode -> {
@@ -462,7 +466,7 @@ private fun mapWebApplicationError(failure: WebApplicationException): Response? 
         }
 
         Response.Status.UNSUPPORTED_MEDIA_TYPE.statusCode -> {
-            jsonErrorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Request media type is not supported")
+            jsonErrorResponse(Response.Status.UNSUPPORTED_MEDIA_TYPE, MessageKeys.ERROR_COMMON_UNSUPPORTED_MEDIA_TYPE)
         }
 
         else -> {
@@ -472,10 +476,10 @@ private fun mapWebApplicationError(failure: WebApplicationException): Response? 
 
 private fun jsonErrorResponse(
     status: Response.Status,
-    detail: String,
+    detailKey: String,
 ): Response =
     Response
         .status(status)
         .type(MediaType.APPLICATION_JSON_TYPE)
-        .entity(ApiErrorResponse(status.reasonPhrase, status.statusCode, detail))
+        .entity(ApiErrorResponse.localized(status.reasonPhrase, status.statusCode, detailKey))
         .build()

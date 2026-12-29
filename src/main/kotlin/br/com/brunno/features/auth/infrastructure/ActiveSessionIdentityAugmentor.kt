@@ -2,6 +2,9 @@ package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.canonicalSessionUuid
+import br.com.brunno.shared.i18n.I18nMessages
+import br.com.brunno.shared.i18n.MessageKeys
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.security.AuthenticationFailedException
 import io.quarkus.security.identity.AuthenticationRequestContext
@@ -137,28 +140,79 @@ class ActiveSessionIdentityAugmentor
         private fun abortSessionRevoked(routingContext: RoutingContext?) {
             val response = routingContext?.response() ?: return
             if (response.ended()) return
+            val locale = I18nMessages.resolveLocale(acceptLanguageHeader(routingContext))
+            val detail = I18nMessages.translate(MessageKeys.ERROR_SESSION_REVOKED, locale)
+            val json =
+                jsonMapper.writeValueAsString(
+                    mapOf(
+                        "title" to "Unauthorized",
+                        "status" to HTTP_UNAUTHORIZED,
+                        "code" to "SESSION_REVOKED",
+                        "detail" to detail,
+                    ),
+                )
             response
                 .setStatusCode(HTTP_UNAUTHORIZED)
                 .putHeader("Content-Type", "application/json")
+                .putHeader("Content-Language", locale)
+                .putHeader("Vary", mergeVaryAcceptLanguage(response))
                 .putHeader("WWW-Authenticate", WWW_AUTH_INVALID_TOKEN)
                 .putHeader("Cache-Control", NO_STORE)
                 .putHeader("Pragma", NO_CACHE)
-                .end(SESSION_REVOKED_JSON)
+                .end(json)
         }
 
         private fun abortInternalError(routingContext: RoutingContext?) {
             val response = routingContext?.response() ?: return
             if (response.ended()) return
+            val locale = I18nMessages.resolveLocale(acceptLanguageHeader(routingContext))
+            val detail = I18nMessages.translate(MessageKeys.ERROR_SESSION_PROCESSING_FAILED, locale)
+            val json =
+                jsonMapper.writeValueAsString(
+                    mapOf(
+                        "title" to "Internal Server Error",
+                        "status" to HTTP_INTERNAL_ERROR,
+                        "detail" to detail,
+                    ),
+                )
             response
                 .setStatusCode(HTTP_INTERNAL_ERROR)
                 .putHeader("Content-Type", "application/json")
+                .putHeader("Content-Language", locale)
+                .putHeader("Vary", mergeVaryAcceptLanguage(response))
                 .putHeader("Cache-Control", NO_STORE)
                 .putHeader("Pragma", NO_CACHE)
-                .end(INTERNAL_ERROR_JSON)
+                .end(json)
+        }
+
+        private fun acceptLanguageHeader(routingContext: RoutingContext): String? =
+            routingContext
+                .request()
+                .headers()
+                ?.getAll("Accept-Language")
+                ?.takeIf { it.isNotEmpty() }
+                ?.joinToString(",")
+                ?: routingContext.request().getHeader("Accept-Language")
+
+        private fun mergeVaryAcceptLanguage(response: io.vertx.core.http.HttpServerResponse): String {
+            val existing =
+                response
+                    .headers()
+                    ?.getAll("Vary")
+                    ?.flatMap { it.split(',') }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+            return if (existing.any { it.equals("Accept-Language", ignoreCase = true) }) {
+                existing.joinToString(", ")
+            } else {
+                (existing + "Accept-Language").joinToString(", ")
+            }
         }
 
         private companion object {
             val log: Logger = Logger.getLogger(ActiveSessionIdentityAugmentor::class.java)
+            val jsonMapper = ObjectMapper()
             const val ROUTING_CONTEXT_ATTR = "io.vertx.ext.web.RoutingContext"
             const val SID_CLAIM = "sid"
             const val SESSIONS_PATH_PREFIX = "/auth/sessions/"
@@ -168,9 +222,5 @@ class ActiveSessionIdentityAugmentor
             const val WWW_AUTH_INVALID_TOKEN = "Bearer error=\"invalid_token\""
             const val NO_STORE = "no-store"
             const val NO_CACHE = "no-cache"
-            const val SESSION_REVOKED_JSON =
-                """{"title":"Unauthorized","status":401,"code":"SESSION_REVOKED","detail":"Session is no longer active"}"""
-            const val INTERNAL_ERROR_JSON =
-                """{"title":"Internal Server Error","status":500,"detail":"Session processing failed"}"""
         }
     }

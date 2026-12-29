@@ -34,7 +34,7 @@ import java.util.Date
 
 class MongoSchemaMigrationsUnitTest {
     @Test
-    fun `applies V001 through V005 on empty database and is idempotent on rerun`() {
+    fun `applies V001 through V006 on empty database and is idempotent on rerun`() {
         val fake = FakeMongoState()
         val runner = MongoSchemaMigrationRunner(lock = noOpLock())
 
@@ -44,6 +44,7 @@ class MongoSchemaMigrationsUnitTest {
         assertEquals(MigrationOutcome.APPLIED, first["V003__auth_sessions"])
         assertEquals(MigrationOutcome.APPLIED, first["V004__auth_sessions_user_index"])
         assertEquals(MigrationOutcome.APPLIED, first["V005__feature_modules"])
+        assertEquals(MigrationOutcome.APPLIED, first["V006__i18n_messages"])
 
         val second = runner.run(fake.database)
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V001__users_email_unique"])
@@ -51,6 +52,7 @@ class MongoSchemaMigrationsUnitTest {
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V003__auth_sessions"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V004__auth_sessions_user_index"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V005__feature_modules"])
+        assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V006__i18n_messages"])
     }
 
     @Test
@@ -318,7 +320,7 @@ class MongoSchemaMigrationsUnitTest {
 
         MongoSchemaMigrationStartup(provider, "api_quarkus", autoApply = true).runOnStartup()
         assertTrue(clientAccessed)
-        assertEquals(5, fake.recorded.size)
+        assertEquals(6, fake.recorded.size)
     }
 
     @Test
@@ -340,6 +342,28 @@ class MongoSchemaMigrationsUnitTest {
             }
         assertThrows(SchemaMigrationException::class.java) {
             MongoSchemaMigrations.all()[4].execute(conflicting.database)
+        }
+    }
+
+    @Test
+    fun `V006 rejects missing V005 and conflicting index definitions`() {
+        val noV005 = FakeMongoState()
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[5].execute(noV005.database)
+        }
+
+        val conflicting =
+            FakeMongoState().apply {
+                recorded += "V005__feature_modules"
+                collections += "i18n_messages"
+                indexes.getOrPut("i18n_messages") { mutableListOf() }.add(
+                    Document("name", "ix_i18n_messages_system")
+                        .append("key", Document("system", 1))
+                        .append("unique", true),
+                )
+            }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[5].execute(conflicting.database)
         }
     }
 

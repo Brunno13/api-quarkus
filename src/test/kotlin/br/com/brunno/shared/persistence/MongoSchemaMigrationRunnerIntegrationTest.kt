@@ -48,7 +48,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
     }
 
     @Test
-    fun `applies V001 through V005 on empty database and is idempotent on rerun`() {
+    fun `applies V001 through V006 on empty database and is idempotent on rerun`() {
         withDisposableDatabase { db ->
             val runner = MongoSchemaMigrationRunner()
 
@@ -60,13 +60,14 @@ class MongoSchemaMigrationRunnerIntegrationTest {
                     "V003__auth_sessions" to MigrationOutcome.APPLIED,
                     "V004__auth_sessions_user_index" to MigrationOutcome.APPLIED,
                     "V005__feature_modules" to MigrationOutcome.APPLIED,
+                    "V006__i18n_messages" to MigrationOutcome.APPLIED,
                 ),
                 first,
             )
 
             val second = runner.run(db)
             assertTrue(second.values.all { it == MigrationOutcome.ALREADY_APPLIED })
-            assertEquals(5L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(6L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -100,7 +101,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
                 pool.shutdownNow()
             }
 
-            assertEquals(5L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(6L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -195,7 +196,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
 
             val result = MongoSchemaMigrationRunner().run(db)
             assertTrue(result.values.all { it == MigrationOutcome.APPLIED })
-            assertEquals(5L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(6L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }

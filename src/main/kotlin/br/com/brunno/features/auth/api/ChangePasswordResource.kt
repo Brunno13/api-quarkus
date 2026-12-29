@@ -12,6 +12,7 @@ import br.com.brunno.shared.error.InvalidCredentialsExceptionMapper
 import br.com.brunno.shared.error.InvalidSessionExceptionMapper
 import br.com.brunno.shared.error.LoginRateLimitExceededExceptionMapper
 import br.com.brunno.shared.error.SessionNotFoundExceptionMapper
+import br.com.brunno.shared.i18n.MessageKeys
 import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.quarkus.arc.profile.IfBuildProfile
 import io.quarkus.security.Authenticated
@@ -117,7 +118,7 @@ class ChangePasswordResource(
     fun passwordError(failure: Exception): Response =
         when (failure) {
             is InvalidCredentialsException -> credentialsMapper.toResponse(failure)
-            is InvalidInitialPasswordException -> AuthApiErrors.badRequest("Invalid password")
+            is InvalidInitialPasswordException -> AuthApiErrors.badRequest(MessageKeys.ERROR_AUTH_INVALID_PASSWORD)
             is LoginRateLimitExceededException -> rateLimitMapper.toResponse(failure)
             is InvalidSessionException -> sessionMapper.toResponse(failure)
             is SessionNotFoundException -> notFoundMapper.toResponse(failure)
@@ -128,11 +129,17 @@ class ChangePasswordResource(
             else -> failedChange()
         }
 
-    private fun invalidRequest(): Response = AuthApiErrors.badRequest("Invalid password change request")
+    private fun invalidRequest(): Response =
+        AuthApiErrors.badRequest(
+            MessageKeys.ERROR_AUTH_INVALID_PASSWORD_CHANGE_REQUEST,
+        )
 
     private fun failedChange(): Response {
         log.error("Password change failed")
-        return AuthApiErrors.errorResponse(Response.Status.INTERNAL_SERVER_ERROR, "Password change failed")
+        return AuthApiErrors.errorResponse(
+            Response.Status.INTERNAL_SERVER_ERROR,
+            MessageKeys.ERROR_AUTH_PASSWORD_CHANGE_FAILED,
+        )
     }
 
     private companion object {
