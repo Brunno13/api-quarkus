@@ -90,6 +90,8 @@ class WorkerTest(unittest.TestCase):
             put(root / "template/identity.json", json.dumps(dict(
                 serviceName="demo", imageName="demo", projectVersion="1.0.0")).encode())
             put(root / "src/main/resources/application.properties", b"fixture")
+            put(root / "src/main/resources/i18n/seed_en.properties", b"error.common.internal=Failed\n")
+            put(root / "src/main/resources/i18n/seed_pt_BR.properties", b"error.common.internal=Falha\n")
             for path in (worker.build.APP, worker.build.INPUT):
                 put(root / path / "data", b"input")
             proof = ("1.0.0", "inventory", release.sha256(b"proof"))
@@ -115,6 +117,7 @@ class WorkerTest(unittest.TestCase):
                 # authorized tag commit works without rebuilding the worker image.
                 put(root / "db/migrations/V005__future_index.js", b"future-migration")
                 put(root / "scripts/ci/AqkHttpE2e.java", b"updated-probe")
+                put(root / "src/main/resources/i18n/seed_es.properties", b"error.common.internal=Error\n")
                 worker.stage(root, base / "evolved", POLICY, proof)
                 self.assertEqual(
                     (base / "evolved/db/migrations/V005__future_index.js").read_bytes(),
@@ -123,6 +126,10 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual(
                     (base / "evolved/scripts/ci/AqkHttpE2e.java").read_bytes(),
                     b"updated-probe",
+                )
+                self.assertEqual(
+                    (base / "evolved/src/main/resources/i18n/seed_es.properties").read_bytes(),
+                    b"error.common.internal=Error\n",
                 )
 
                 # Symlinks and invalid migration names in isolated inputs are still refused.
@@ -146,6 +153,23 @@ class WorkerTest(unittest.TestCase):
                 with self.assertRaises(release.Refused):
                     worker.stage(root, base / "gap-bad", POLICY, proof)
                 (root / "db/migrations/V007__gap.js").unlink()
+
+                bad_seed_link = root / "src/main/resources/i18n/seed_fr.properties"
+                bad_seed_link.symlink_to(root / "src/main/resources/i18n/seed_en.properties")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "seed-link-bad", POLICY, proof)
+                bad_seed_link.unlink()
+
+                put(root / "src/main/resources/i18n/evil.properties", b"bad")
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "seed-name-bad", POLICY, proof)
+                (root / "src/main/resources/i18n/evil.properties").unlink()
+
+                saved_pt = (root / "src/main/resources/i18n/seed_pt_BR.properties").read_bytes()
+                (root / "src/main/resources/i18n/seed_pt_BR.properties").unlink()
+                with self.assertRaises(release.Refused):
+                    worker.stage(root, base / "seed-missing-bad", POLICY, proof)
+                put(root / "src/main/resources/i18n/seed_pt_BR.properties", saved_pt)
 
                 worker.stage(root, base / "restored", POLICY, proof)
 
