@@ -29,6 +29,8 @@ ISOLATED_ASSETS = (
 )
 MIGRATION_NAME = re.compile(r"V([0-9]{3})__[a-z0-9_]+\.js")
 MIGRATION_HELPERS = frozenset({"auth_session_indexes.js"})
+SEED_NAME = re.compile(r"seed_[a-z]{2,3}(?:_[A-Z]{2})?\.properties")
+REQUIRED_SEEDS = frozenset({"seed_en.properties", "seed_pt_BR.properties"})
 if __name__ == "__main__":
     if not sys.flags.isolated or Path(__file__).resolve() != INSTALL / "aqk9_worker.py" or len(sys.argv) != 1:
         sys.exit("AQK9_OCI=FAIL (installation)")
@@ -119,6 +121,21 @@ def stage_migrations(root, work):
     require(len(found) >= 4 and found[0] == "V001__users_email_unique.js", "missing required migrations")
 
 
+def stage_i18n_seeds(root, work):
+    seeds_dir = checked(root, "src/main/resources/i18n")
+    require(seeds_dir.is_dir() and not seeds_dir.is_symlink(), "missing i18n seed directory")
+    found = set()
+    for child in sorted(seeds_dir.iterdir(), key=lambda p: p.name):
+        require(SEED_NAME.fullmatch(child.name) is not None, "invalid i18n seed filename")
+        src = checked(root, f"src/main/resources/i18n/{child.name}")
+        regular(src)
+        dest = work / "src/main/resources/i18n" / child.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(read_file(src))
+        found.add(child.name)
+    require(REQUIRED_SEEDS <= found, "missing required i18n seeds")
+
+
 def make_world_readable(path):
     """Allow the non-root probe container to read staged read-only mounts under umask 077."""
     if path.is_dir():
@@ -155,6 +172,7 @@ def stage(root, work, policy, proof):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(read_file(src))
     stage_migrations(root, work)
+    stage_i18n_seeds(root, work)
     for name in ("template/identity.json", "src/main/resources/application.properties"):
         src = checked(root, name)
         regular(src)
