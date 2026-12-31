@@ -35,9 +35,19 @@ interface FeatureSummarySource {
     fun hasProvider(featureId: String): Boolean
 }
 
+/** Minimal user summary consumed by `modules.application` without importing `shared` (`ARCH003`). */
+data class ModuleUserSummary(
+    val id: UUID,
+    val name: String,
+    val email: String,
+    val enabled: Boolean,
+)
+
 /** Application port used by ADMIN operations to reject grants for unknown users. */
 fun interface FeatureUserLookup {
     fun exists(userId: UUID): Boolean
+
+    fun findSummariesByIds(userIds: Set<UUID>): Map<UUID, ModuleUserSummary> = emptyMap()
 }
 
 /** Application port validating that referenced catalog i18n keys exist. */

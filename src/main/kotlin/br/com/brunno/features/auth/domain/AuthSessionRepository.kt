@@ -81,4 +81,11 @@ interface AuthSessionRepository {
         excludeSessionId: UUID?,
         now: Instant,
     ): Long
+
+    /** Counts active sessions grouped by channel at [now] (legacy missing channel counts as MOBILE). */
+    fun countActiveByChannel(now: Instant): Map<AuthSessionChannel, Long> =
+        mapOf(
+            AuthSessionChannel.MOBILE to 0L,
+            AuthSessionChannel.WEB to 0L,
+        )
 }

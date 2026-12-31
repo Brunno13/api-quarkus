@@ -322,7 +322,38 @@ class MongoSchemaMigrationsUnitTest {
 
         MongoSchemaMigrationStartup(provider, "api_quarkus", autoApply = true).runOnStartup()
         assertTrue(clientAccessed)
-        assertEquals(7, fake.recorded.size)
+        assertEquals(8, fake.recorded.size)
+    }
+
+    @Test
+    fun `V008 rejects missing V007 and conflicting index definitions and runs idempotently`() {
+        val noV007 = FakeMongoState()
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[7].execute(noV007.database)
+        }
+
+        val state =
+            FakeMongoState().apply {
+                recorded += "V007__auth_sessions_channel"
+                collections += "users"
+            }
+        assertEquals(MigrationOutcome.APPLIED, MongoSchemaMigrations.all()[7].execute(state.database))
+        assertEquals(MigrationOutcome.ALREADY_APPLIED, MongoSchemaMigrations.all()[7].execute(state.database))
+        assertTrue("V008__users_admin_indexes" in state.recorded)
+
+        val conflicting =
+            FakeMongoState().apply {
+                recorded += "V007__auth_sessions_channel"
+                collections += "users"
+                indexes.getOrPut("users") { mutableListOf() }.add(
+                    Document("name", "ix_users_enabled_roles")
+                        .append("key", Document("enabled", 1).append("roles", 1))
+                        .append("unique", true),
+                )
+            }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[7].execute(conflicting.database)
+        }
     }
 
     @Test

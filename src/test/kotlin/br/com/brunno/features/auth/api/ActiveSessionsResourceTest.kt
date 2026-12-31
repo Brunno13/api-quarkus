@@ -339,6 +339,61 @@ class ActiveSessionsResourceTest {
         assertEquals(AuthSessionStatus.REVOKED, sessions.findById(current.id)?.status)
     }
 
+    @Test
+    fun `admin third-party session endpoints enforce RBAC, headers, ownership and revocation`() {
+        val adminId = UUID.randomUUID()
+        val adminSession =
+            AuthSession.open(
+                userId = adminId,
+                currentTokenHash = sha256("admin-session-token-seed-1"),
+                now = now,
+                absoluteExpiresAt = now.plusSeconds(3600),
+                idleExpiresAt = now.plusSeconds(1800),
+            )
+        sessions.seed(adminSession)
+        val userSession = seedActive(rawToken, userAgent = "Mobile/1.0")
+        val adminSid = adminSession.id.toString()
+        val adminToken =
+            TestTokenIssuer.sign(adminId.toString(), "admin@example.com", setOf("ADMIN"), sid = adminSid)
+        val userToken = jwtFor(user.id, userSession.id)
+
+        given().get("/admin/users/${user.id}/sessions").then().statusCode(401)
+        given()
+            .auth()
+            .oauth2(userToken)
+            .get("/admin/users/${user.id}/sessions")
+            .then()
+            .statusCode(403)
+        given()
+            .auth()
+            .oauth2(adminToken)
+            .get("/admin/users/${user.id}/sessions")
+            .then()
+            .statusCode(200)
+            .header("Cache-Control", "private, no-store")
+            .header("Pragma", "no-cache")
+            .body("sessions.size()", org.hamcrest.Matchers.equalTo(1))
+        given()
+            .auth()
+            .oauth2(adminToken)
+            .delete("/admin/users/${user.id}/sessions/${userSession.id}")
+            .then()
+            .statusCode(204)
+            .header("Cache-Control", "private, no-store")
+        given()
+            .auth()
+            .oauth2(adminToken)
+            .delete("/admin/users/${user.id}/sessions")
+            .then()
+            .statusCode(204)
+        given()
+            .auth()
+            .oauth2(adminToken)
+            .get("/admin/users/${UUID.randomUUID()}/sessions")
+            .then()
+            .statusCode(404)
+    }
+
     private fun seedActive(
         raw: String,
         userAgent: String? = null,

@@ -4,16 +4,21 @@ import br.com.brunno.features.modules.application.EvaluateFeatureAccessUseCase
 import br.com.brunno.features.modules.application.FeatureI18nKeyDirectory
 import br.com.brunno.features.modules.application.FeatureSummarySource
 import br.com.brunno.features.modules.application.FeatureUserLookup
+import br.com.brunno.features.modules.application.ModuleUserSummary
 import br.com.brunno.features.modules.domain.FeatureAccessOutcome
 import br.com.brunno.features.modules.domain.FeatureDefinitionRepository
 import br.com.brunno.features.modules.domain.FeatureGroupRepository
 import br.com.brunno.features.modules.domain.FeatureValidation
+import br.com.brunno.shared.admin.SystemCatalogStats
+import br.com.brunno.shared.admin.SystemCatalogStatsProvider
+import br.com.brunno.shared.admin.SystemFeatureCounts
 import br.com.brunno.shared.features.FeatureAccessDecision
 import br.com.brunno.shared.features.FeatureAccessEvaluator
 import br.com.brunno.shared.features.FeatureSummaryProvider
 import br.com.brunno.shared.features.FeatureUserDirectory
 import br.com.brunno.shared.i18n.I18nService
 import br.com.brunno.shared.i18n.I18nUsageChecker
+import br.com.brunno.shared.i18n.I18nUsageReference
 import io.quarkus.arc.DefaultBean
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.runtime.Startup
@@ -196,6 +201,16 @@ class SharedFeatureUserLookup(
         check(directory.isResolvable) { "FeatureUserDirectory is not available" }
         return directory.get().exists(userId)
     }
+
+    override fun findSummariesByIds(userIds: Set<UUID>): Map<UUID, ModuleUserSummary> {
+        if (!directory.isResolvable || userIds.isEmpty()) return emptyMap()
+        return directory
+            .get()
+            .findSummariesByIds(userIds)
+            .mapValues { (_, user) ->
+                ModuleUserSummary(id = user.id, name = user.name, email = user.email, enabled = user.enabled)
+            }
+    }
 }
 
 /** Validates catalog i18n keys against the single centralized dictionary. */
@@ -207,16 +222,59 @@ class SharedFeatureI18nKeyDirectory(
     override fun hasKey(key: String): Boolean = i18nService.hasKey(key)
 }
 
-/** Prevents deleting i18n keys currently referenced by any group or feature. */
+/** Prevents deleting i18n keys currently referenced by any group or feature and reports exact usages. */
 @ApplicationScoped
 @IfBuildProperty(name = "app.persistence.mongodb.enabled", stringValue = "true")
 class ModuleI18nUsageChecker(
     private val groups: FeatureGroupRepository,
     private val features: FeatureDefinitionRepository,
 ) : I18nUsageChecker {
-    override fun isKeyInUse(key: String): Boolean =
-        groups.findAll().any { it.titleKey == key || it.descriptionKey == key } ||
-            features.findAll().any {
-                it.titleKey == key || it.descriptionKey == key || it.homeActionLabelKey == key
-            }
+    override fun isKeyInUse(key: String): Boolean = findUsages(key).isNotEmpty()
+
+    override fun findUsages(key: String): List<I18nUsageReference> = findAllUsages()[key].orEmpty()
+
+    override fun findAllUsages(): Map<String, List<I18nUsageReference>> {
+        val usages = LinkedHashMap<String, MutableList<I18nUsageReference>>()
+
+        fun record(
+            key: String?,
+            type: String,
+            id: String,
+            field: String,
+        ) {
+            if (key != null) usages.getOrPut(key) { mutableListOf() }.add(I18nUsageReference(type, id, field))
+        }
+        groups.findAll().forEach { group ->
+            record(group.titleKey, "FEATURE_GROUP", group.id, "titleKey")
+            record(group.descriptionKey, "FEATURE_GROUP", group.id, "descriptionKey")
+        }
+        features.findAll().forEach { feature ->
+            record(feature.titleKey, "FEATURE", feature.id, "titleKey")
+            record(feature.descriptionKey, "FEATURE", feature.id, "descriptionKey")
+            record(feature.homeActionLabelKey, "FEATURE", feature.id, "homeActionLabelKey")
+        }
+        return usages
+    }
+}
+
+/** Exposes catalog counts to `GET /admin/system/overview` without coupling `shared` to `modules`. */
+@ApplicationScoped
+@IfBuildProperty(name = "app.persistence.mongodb.enabled", stringValue = "true")
+class DefaultSystemCatalogStatsProvider(
+    private val groups: FeatureGroupRepository,
+    private val features: FeatureDefinitionRepository,
+) : SystemCatalogStatsProvider {
+    override fun read(): SystemCatalogStats {
+        val active = features.countByEnabled(true)
+        val inactive = features.countByEnabled(false)
+        return SystemCatalogStats(
+            featureGroups = groups.countAll(),
+            features =
+                SystemFeatureCounts(
+                    total = active + inactive,
+                    active = active,
+                    inactive = inactive,
+                ),
+        )
+    }
 }

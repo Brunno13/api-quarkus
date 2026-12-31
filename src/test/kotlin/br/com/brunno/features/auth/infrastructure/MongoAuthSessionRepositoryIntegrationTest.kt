@@ -679,6 +679,19 @@ class MongoAuthSessionRepositoryIntegrationTest {
         )
     }
 
+    @Test
+    fun `counts active sessions grouped by channel treating legacy documents as MOBILE`() {
+        val (_, web) = seedLegacyAndWeb()
+        val countsBefore = repository.countActiveByChannel(now.plusSeconds(10))
+        assertEquals(1L, countsBefore[AuthSessionChannel.MOBILE])
+        assertEquals(1L, countsBefore[AuthSessionChannel.WEB])
+
+        repository.revokeIfActive(web.id, now.plusSeconds(11))
+        val countsAfter = repository.countActiveByChannel(now.plusSeconds(12))
+        assertEquals(1L, countsAfter[AuthSessionChannel.MOBILE])
+        assertEquals(0L, countsAfter[AuthSessionChannel.WEB])
+    }
+
     private fun seedLegacyAndWeb(): Pair<UUID, AuthSession> {
         val legacyId = UUID.randomUUID()
         sessions().insertOne(

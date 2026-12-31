@@ -45,6 +45,8 @@ class MongoI18nMessageRepository(
                     }.getOrNull()
             }.toList()
 
+    override fun countAll(): Long = collection.countDocuments()
+
     override fun findByKey(key: String): I18nEntry? =
         collection
             .find(Filters.eq("_id", key))

@@ -1,6 +1,8 @@
 package br.com.brunno.features.users.infrastructure
 
 import br.com.brunno.features.users.domain.User
+import br.com.brunno.features.users.domain.UserAdminQuery
+import br.com.brunno.features.users.domain.UserAdminRepository
 import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
 import br.com.brunno.features.users.domain.UserProfileRepository
@@ -30,6 +32,9 @@ class MongoUserRepositoryIntegrationTest {
 
     @Inject
     lateinit var mongoUsers: MongoUserRepository
+
+    @Inject
+    lateinit var adminUsers: UserAdminRepository
 
     @Inject
     lateinit var mongoClient: MongoClient
@@ -410,6 +415,43 @@ class MongoUserRepositoryIntegrationTest {
             collection.deleteOne(
                 Filters.eq("_id", duplicateId.toString()),
             )
+        }
+    }
+
+    @Test
+    fun `admin user repository supports literal search, pagination, updates, status, login time and counts`() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val u1 = User(UUID.randomUUID(), "Alpha+$suffix", "alpha-$suffix@example.test", setOf(UserRole.ADMIN))
+        val u2 = User(UUID.randomUUID(), "Beta $suffix", "beta-$suffix@example.test", setOf(UserRole.USER))
+        val collection = mongoClient.getDatabase(databaseName).getCollection("users")
+        try {
+            repository.create(u1)
+            repository.create(u2)
+            assertEquals(2, adminUsers.findByIds(setOf(u1.id, u2.id)).size)
+
+            // Literal regex metacharacters (`+`) match only Alpha+ and never act as wildcard.
+            val literal = adminUsers.findPage(UserAdminQuery(page = 0, size = 10, search = "Alpha+$suffix"))
+            assertEquals(1L, literal.totalItems)
+            assertEquals(u1.id, literal.items.single().id)
+            assertEquals(0L, adminUsers.findPage(UserAdminQuery(search = ".*+?")).totalItems)
+
+            val updated = adminUsers.update(u2.id, "Beta Renamed", "beta2-$suffix@example.test", setOf(UserRole.ADMIN))
+            assertEquals("Beta Renamed", updated?.name)
+            assertThrows(UserEmailAlreadyExistsException::class.java) {
+                adminUsers.update(u2.id, "Clash", u1.email, setOf(UserRole.USER))
+            }
+
+            val disabled = adminUsers.updateEnabled(u2.id, false)
+            assertEquals(false, disabled?.enabled)
+            val loginAt = java.time.Instant.parse("2026-12-31T12:34:56Z")
+            adminUsers.recordLastLogin(u1.id, loginAt)
+            assertEquals(loginAt, repository.findById(u1.id)?.lastLoginAt)
+
+            assertEquals(true, adminUsers.countAll() >= 2L)
+            assertEquals(true, adminUsers.countActive() >= 1L)
+            assertEquals(true, adminUsers.countActiveAdmins() >= 1L)
+        } finally {
+            collection.deleteMany(Filters.`in`("_id", listOf(u1.id.toString(), u2.id.toString())))
         }
     }
 }

@@ -96,7 +96,7 @@ class MongoSchemaMigrationRunnerTest {
     }
 
     @Test
-    fun `built in migration registry contains V001 through V007 in order`() {
+    fun `built in migration registry contains V001 through V008 in order`() {
         val ids = MongoSchemaMigrations.all().map { it.id }
         assertEquals(
             listOf(
@@ -107,6 +107,7 @@ class MongoSchemaMigrationRunnerTest {
                 "V005__feature_modules",
                 "V006__i18n_messages",
                 "V007__auth_sessions_channel",
+                "V008__users_admin_indexes",
             ),
             ids,
         )

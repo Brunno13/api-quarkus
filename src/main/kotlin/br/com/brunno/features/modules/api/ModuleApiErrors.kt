@@ -8,6 +8,7 @@ import br.com.brunno.features.modules.domain.HomeWidgetNotFoundException
 import br.com.brunno.features.modules.domain.InvalidModuleDataException
 import br.com.brunno.features.modules.domain.ModuleConflictException
 import br.com.brunno.features.modules.domain.ModuleUserNotFoundException
+import br.com.brunno.shared.admin.InvalidPaginationException
 import br.com.brunno.shared.error.ApiErrorResponse
 import br.com.brunno.shared.error.HttpStatusErrorSupport
 import br.com.brunno.shared.i18n.MessageKeys
@@ -69,6 +70,10 @@ internal object ModuleApiErrors {
 
             is FeatureAccessDeniedException -> {
                 featureAccessDeniedResponse()
+            }
+
+            is InvalidPaginationException -> {
+                errorResponse(Response.Status.BAD_REQUEST, MessageKeys.ERROR_ADMIN_INVALID_PAGINATION)
             }
 
             is InvalidModuleDataException -> {

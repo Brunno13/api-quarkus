@@ -52,12 +52,24 @@ data class FeatureSummarySnapshot(
     val summary: Map<String, Any?>,
 )
 
+/** Minimal user identity summary exposed across feature boundaries without importing `users`. */
+data class FeatureUserSummary(
+    val id: UUID,
+    val name: String,
+    val email: String,
+    val enabled: Boolean,
+)
+
 /**
  * Transversal user directory used by feature ADMIN operations to reject
- * permissions or summaries for unknown users without importing `users`.
+ * permissions or summaries for unknown users and enrich displays without importing `users`.
  */
 fun interface FeatureUserDirectory {
     fun exists(userId: UUID): Boolean
+
+    fun findSummariesByIds(userIds: Set<UUID>): Map<UUID, FeatureUserSummary> = emptyMap()
+
+    fun findNamesByIds(userIds: Set<UUID>): Map<UUID, String> = findSummariesByIds(userIds).mapValues { it.value.name }
 }
 
 /**

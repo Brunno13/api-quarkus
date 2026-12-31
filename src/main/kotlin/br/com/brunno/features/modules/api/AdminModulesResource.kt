@@ -1,20 +1,26 @@
 package br.com.brunno.features.modules.api
 
 import br.com.brunno.features.modules.application.FallbackSummaryCommand
+import br.com.brunno.features.modules.application.FeatureCatalogQueryUseCase
 import br.com.brunno.features.modules.application.ManageFeatureAccessUseCase
 import br.com.brunno.features.modules.application.ManageFeatureCatalogUseCase
 import br.com.brunno.features.modules.domain.InvalidModuleDataException
+import br.com.brunno.shared.admin.PageResponse
+import br.com.brunno.shared.i18n.I18nService
+import br.com.brunno.shared.i18n.RequestLocaleContext
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.security.identity.SecurityIdentity
 import jakarta.annotation.security.RolesAllowed
 import jakarta.validation.Valid
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
+import jakarta.ws.rs.DefaultValue
 import jakarta.ws.rs.GET
 import jakarta.ws.rs.PUT
 import jakarta.ws.rs.Path
 import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
+import jakarta.ws.rs.QueryParam
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.eclipse.microprofile.openapi.annotations.Operation
@@ -42,12 +48,20 @@ import java.util.UUID
 )
 class AdminModulesResource(
     private val catalogUseCase: ManageFeatureCatalogUseCase,
+    private val catalogQueryUseCase: FeatureCatalogQueryUseCase,
+    private val i18nService: I18nService,
+    private val localeContext: RequestLocaleContext,
     private val identity: SecurityIdentity,
 ) {
     @GET
     @Path("/feature-groups")
-    @Operation(summary = "List feature menu groups")
-    fun listGroups(): List<FeatureGroupResponse> = catalogUseCase.listGroups().map(FeatureGroupResponse::from)
+    @Operation(summary = "List feature menu groups with feature counts and translated previews")
+    fun listGroups(): List<FeatureGroupResponse> {
+        val translate = translator()
+        return catalogQueryUseCase.listGroupsWithCounts().map { enriched ->
+            FeatureGroupResponse.from(enriched.group, enriched.featureCount, translate)
+        }
+    }
 
     @PUT
     @Path("/feature-groups/{groupId}")
@@ -59,13 +73,14 @@ class AdminModulesResource(
         val actorId = ModuleApiErrors.requireUserId(identity)
         val body = request ?: throw InvalidModuleDataException("Request body is required")
         val saved = catalogUseCase.saveGroup(body.toDomain(groupId))
+        val count = catalogQueryUseCase.countFeaturesInGroup(saved.id)
         log.infof(
             "Admin upserted feature group (actorId=%s, groupId=%s, enabled=%s)",
             actorId,
             saved.id,
             saved.enabled,
         )
-        return FeatureGroupResponse.from(saved)
+        return FeatureGroupResponse.from(saved, count, translator())
     }
 
     @DELETE
@@ -84,18 +99,33 @@ class AdminModulesResource(
 
     @GET
     @Path("/features")
-    @Operation(summary = "List feature definitions")
-    fun listFeatures(): List<FeatureDefinitionResponse> =
-        catalogUseCase
-            .listFeatures()
-            .map(FeatureDefinitionResponse::from)
+    @Operation(summary = "List feature definitions with dependency counts and translated previews")
+    fun listFeatures(): List<FeatureDefinitionResponse> {
+        val translate = translator()
+        return catalogQueryUseCase.listFeaturesWithCounts().map { enriched ->
+            FeatureDefinitionResponse.from(
+                enriched.definition,
+                enriched.restrictedUsersCount,
+                enriched.summariesCount,
+                translate,
+            )
+        }
+    }
 
     @GET
     @Path("/features/{featureId}")
-    @Operation(summary = "Get a feature definition")
+    @Operation(summary = "Get a feature definition with dependency counts and translated previews")
     fun getFeature(
         @PathParam("featureId") featureId: String,
-    ): FeatureDefinitionResponse = FeatureDefinitionResponse.from(catalogUseCase.getFeature(featureId))
+    ): FeatureDefinitionResponse {
+        val enriched = catalogQueryUseCase.getFeatureWithCounts(featureId)
+        return FeatureDefinitionResponse.from(
+            enriched.definition,
+            enriched.restrictedUsersCount,
+            enriched.summariesCount,
+            translator(),
+        )
+    }
 
     @PUT
     @Path("/features/{featureId}")
@@ -107,6 +137,7 @@ class AdminModulesResource(
         val actorId = ModuleApiErrors.requireUserId(identity)
         val body = request ?: throw InvalidModuleDataException("Request body is required")
         val saved = catalogUseCase.saveFeature(body.toDomain(featureId))
+        val enriched = catalogQueryUseCase.enrichFeature(saved)
         log.infof(
             "Admin upserted feature (actorId=%s, featureId=%s, enabled=%s, accessMode=%s)",
             actorId,
@@ -114,7 +145,12 @@ class AdminModulesResource(
             saved.enabled,
             saved.accessMode.name,
         )
-        return FeatureDefinitionResponse.from(saved)
+        return FeatureDefinitionResponse.from(
+            enriched.definition,
+            enriched.restrictedUsersCount,
+            enriched.summariesCount,
+            translator(),
+        )
     }
 
     @DELETE
@@ -132,6 +168,11 @@ class AdminModulesResource(
 
     @ServerExceptionMapper
     fun moduleError(failure: Exception): Response = ModuleApiErrors.mapError(failure)
+
+    private fun translator(): (String) -> String {
+        val locale = localeContext.locale
+        return { key -> i18nService.translate(key, locale) }
+    }
 
     private companion object {
         val log: Logger = Logger.getLogger(AdminModulesResource::class.java)
@@ -158,14 +199,56 @@ class AdminFeatureAccessResource(
 ) {
     @GET
     @Path("/users/{userId}/features")
-    @Operation(summary = "List feature IDs explicitly granted to a user")
+    @Operation(summary = "List feature IDs and grant metadata explicitly granted to a user")
     fun listUserPermissions(
         @PathParam("userId") userId: UUID,
-    ): UserFeaturePermissionsResponse =
-        UserFeaturePermissionsResponse(
-            userId = userId.toString(),
-            featureIds = accessUseCase.listPermissions(userId).toList(),
+    ): UserFeaturePermissionsResponse {
+        val view = accessUseCase.listPermissionsDetailed(userId)
+        return UserFeaturePermissionsResponse(
+            userId = view.userId.toString(),
+            featureIds = view.featureIds,
+            permissions =
+                view.permissions.map { detail ->
+                    UserPermissionDetailResponse(
+                        featureId = detail.featureId,
+                        grantedAt = detail.grantedAt,
+                        grantedBy = detail.grantedBy,
+                        grantedByName = detail.grantedByName,
+                    )
+                },
         )
+    }
+
+    @GET
+    @Path("/features/{featureId}/users")
+    @Operation(summary = "List users explicitly granted access to a feature (paginated)")
+    fun listFeatureUsers(
+        @PathParam("featureId") featureId: String,
+        @QueryParam("page") @DefaultValue("0") page: Int,
+        @QueryParam("size") @DefaultValue("20") size: Int,
+        @QueryParam("q") search: String?,
+    ): PageResponse<FeatureUserPermissionEntryResponse> {
+        PageResponse.validate(page, size)
+        val rows = accessUseCase.listFeatureUsers(featureId, search)
+        val paged = PageResponse.paginateInMemory(rows, page, size)
+        return PageResponse.of(
+            items =
+                paged.items.map { row ->
+                    FeatureUserPermissionEntryResponse(
+                        userId = row.userId.toString(),
+                        userName = row.userName,
+                        userEmail = row.userEmail,
+                        enabled = row.enabled,
+                        grantedAt = row.grantedAt,
+                        grantedBy = row.grantedBy,
+                        grantedByName = row.grantedByName,
+                    )
+                },
+            page = paged.page,
+            size = paged.size,
+            totalItems = paged.totalItems,
+        )
+    }
 
     @PUT
     @Path("/users/{userId}/features/{featureId}")
@@ -204,6 +287,35 @@ class AdminFeatureAccessResource(
         return Response.noContent().build()
     }
 
+    @GET
+    @Path("/features/{featureId}/summaries")
+    @Operation(summary = "List fallback Home summaries for a feature (paginated)")
+    fun listSummaries(
+        @PathParam("featureId") featureId: String,
+        @QueryParam("page") @DefaultValue("0") page: Int,
+        @QueryParam("size") @DefaultValue("20") size: Int,
+    ): PageResponse<FeatureSummaryAdminResponse> {
+        PageResponse.validate(page, size)
+        val (items, total) = accessUseCase.listFallbackSummariesPage(featureId, page, size)
+        return PageResponse.of(
+            items = items.map { FeatureSummaryAdminResponse.from(it.summary, it.userName, it.userEmail) },
+            page = page,
+            size = size,
+            totalItems = total,
+        )
+    }
+
+    @GET
+    @Path("/features/{featureId}/summaries/{userId}")
+    @Operation(summary = "Get a fallback Home summary for a user and feature")
+    fun getSummary(
+        @PathParam("featureId") featureId: String,
+        @PathParam("userId") userId: UUID,
+    ): FeatureSummaryAdminResponse {
+        val enriched = accessUseCase.getFallbackSummary(featureId, userId)
+        return FeatureSummaryAdminResponse.from(enriched.summary, enriched.userName, enriched.userEmail)
+    }
+
     @PUT
     @Path("/features/{featureId}/summaries/{userId}")
     @Operation(summary = "Store a fallback Home summary for a user and feature")
@@ -214,7 +326,7 @@ class AdminFeatureAccessResource(
     ): FeatureSummaryAdminResponse {
         val actorId = ModuleApiErrors.requireUserId(identity)
         val body = request ?: throw InvalidModuleDataException("Request body is required")
-        val saved =
+        val enriched =
             accessUseCase.saveFallbackSummary(
                 featureId = featureId,
                 userId = userId,
@@ -230,9 +342,9 @@ class AdminFeatureAccessResource(
             "Admin upserted fallback summary (actorId=%s, userId=%s, featureId=%s)",
             actorId,
             userId,
-            saved.featureId,
+            enriched.summary.featureId,
         )
-        return FeatureSummaryAdminResponse.from(saved)
+        return FeatureSummaryAdminResponse.from(enriched.summary, enriched.userName, enriched.userEmail)
     }
 
     @DELETE

@@ -31,6 +31,7 @@ class LabTest(unittest.TestCase):
             "V005__feature_modules.js",
             "V006__i18n_messages.js",
             "V007__auth_sessions_channel.js",
+            "V008__users_admin_indexes.js",
         ]
         # AQK-25: Dockerfiles remain pinned in worker.TRUSTED_ASSETS; migrations and lab helpers
         # are isolated lab inputs staged from the checked-out repository.
@@ -46,12 +47,12 @@ class LabTest(unittest.TestCase):
         files = [c.args[-1] for c in self.lab.docker.call_args_list if "--file" in c.args]
         self.assertEqual(files, ["/check.js"] + (["/migrations/" + m for m in migrations] + ["/check.js"]) * 2)
 
-        # Dynamic discovery picks up future V008+ migrations without rebuilding the worker image.
+        # Dynamic discovery picks up future V009+ migrations without rebuilding the worker image.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             mig_dir = root / "db/migrations"
             mig_dir.mkdir(parents=True)
-            future = [*migrations, "V008__future_index.js"]
+            future = [*migrations, "V009__future_index.js"]
             for name in [*future, "auth_session_indexes.js"]:
                 (mig_dir / name).write_text("// stub\n", encoding="utf-8")
             dynamic_lab = oci.Lab("native", IMAGE, Path("build/quarkus-app"), False, root=root)

@@ -69,7 +69,7 @@ class ChangePasswordUseCase(
             .findById(currentSessionId)
             ?.takeIf { it.userId == userId && it.isActiveAt(now) }
             ?: throw SessionNotFoundException()
-        return users.findById(userId) ?: throw SessionNotFoundException()
+        return users.findById(userId)?.takeIf { it.enabled } ?: throw SessionNotFoundException()
     }
 
     private fun requireCredential(userId: UUID) = credentials.findByUserId(userId) ?: throw SessionNotFoundException()

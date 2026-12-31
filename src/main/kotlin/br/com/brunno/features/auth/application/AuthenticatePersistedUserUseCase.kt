@@ -44,10 +44,21 @@ class AuthenticatePersistedUserUseCase(
                 storedHash ?: dummyHash,
             )
 
-        if (user == null || storedHash == null || !passwordMatches) {
+        val rejected = user == null || storedHash == null || !passwordMatches
+        if (rejected || !user.enabled) {
             throw InvalidCredentialsException()
         }
 
-        return user
+        // Re-check persisted user status after BCrypt to close the TOCTOU window
+        // against concurrent administrative disablement or role updates.
+        val freshUser = userRepository.findById(user.id)
+        if (freshUser == null || !freshUser.enabled) {
+            throw InvalidCredentialsException()
+        }
+
+        return freshUser
     }
+
+    /** Re-reads the persisted user state after session creation to close login-vs-disable/demote races. */
+    internal fun findFreshUser(userId: java.util.UUID): User? = userRepository.findById(userId)
 }

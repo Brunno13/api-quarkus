@@ -191,7 +191,10 @@ class AuthenticatePersistedUserUseCaseTest {
         var searchedEmail: String? = null
         var error: RuntimeException? = null
 
-        override fun findById(id: UUID): User? = throw AssertionError("Unexpected user ID lookup")
+        override fun findById(id: UUID): User? {
+            error?.let { throw it }
+            return user?.takeIf { it.id == id }
+        }
 
         override fun findByEmail(email: String): User? {
             searchedEmail = email

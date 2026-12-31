@@ -63,4 +63,31 @@ class MongoUserCredentialRepository :
                 )
         return result.matchedCount == 1L
     }
+
+    override fun findExistingUserIds(userIds: Set<UUID>): Set<UUID> {
+        if (userIds.isEmpty()) return emptySet()
+        return mongoCollection()
+            .find(Filters.`in`("_id", userIds.map { it.toString() }))
+            .projection(
+                com.mongodb.client.model.Projections
+                    .include("_id"),
+            ).mapNotNull { doc -> doc.id?.let { runCatching { UUID.fromString(it) }.getOrNull() } }
+            .toSet()
+    }
+
+    override fun upsertPasswordHash(
+        userId: UUID,
+        newPasswordHash: String,
+    ) {
+        require(newPasswordHash.isNotBlank()) { "Password hash must not be blank" }
+        mongoCollection()
+            .withWriteConcern(WriteConcern.JOURNALED)
+            .updateOne(
+                Filters.eq("_id", userId.toString()),
+                Updates.set("passwordHash", newPasswordHash),
+                com.mongodb.client.model
+                    .UpdateOptions()
+                    .upsert(true),
+            )
+    }
 }

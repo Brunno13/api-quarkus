@@ -224,7 +224,7 @@ class LoginPersistedUserUseCaseTest {
     ) : UserRepository {
         override fun findByEmail(email: String): User? = persistedUser?.takeIf { it.email == email }
 
-        override fun findById(id: UUID): User? = throw AssertionError("Unexpected lookup by ID")
+        override fun findById(id: UUID): User? = persistedUser?.takeIf { it.id == id }
 
         override fun create(user: User): User = throw AssertionError("Unexpected user creation")
     }

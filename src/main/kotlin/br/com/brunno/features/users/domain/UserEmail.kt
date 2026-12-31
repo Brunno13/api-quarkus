@@ -8,5 +8,8 @@ object UserEmail {
 
     fun normalize(email: String): String = email.trim().lowercase(Locale.ROOT)
 
-    fun isValid(email: String): Boolean = basicEmailPattern.matches(normalize(email))
+    fun isValid(email: String): Boolean {
+        val normalized = normalize(email)
+        return basicEmailPattern.matches(normalized) && normalized.none(Char::isISOControl)
+    }
 }

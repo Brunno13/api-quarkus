@@ -69,7 +69,7 @@ jacoco {
 }
 
 group = "br.com.brunno"
-version = "1.9.1"
+version = "1.10.0"
 
 java {
     toolchain {

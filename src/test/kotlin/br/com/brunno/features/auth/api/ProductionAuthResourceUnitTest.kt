@@ -319,7 +319,7 @@ class ProductionAuthResourceUnitTest {
             object : UserRepository {
                 override fun findByEmail(email: String): User? = user.takeIf { it.email == email }
 
-                override fun findById(id: UUID): User? = error("Unexpected findById")
+                override fun findById(id: UUID): User? = user.takeIf { it.id == id }
 
                 override fun create(user: User): User = error("Unexpected create")
             }

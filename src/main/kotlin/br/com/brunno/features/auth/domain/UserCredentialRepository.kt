@@ -12,4 +12,23 @@ interface UserCredentialRepository {
         userId: UUID,
         newPasswordHash: String,
     ): Boolean
+
+    /** Batch check for credential presence (never returns hashes). */
+    fun findExistingUserIds(userIds: Set<UUID>): Set<UUID> {
+        val existing = mutableSetOf<UUID>()
+        for (id in userIds) {
+            if (findByUserId(id) != null) existing += id
+        }
+        return existing
+    }
+
+    /** Creates or replaces the credential hash for [userId]. */
+    fun upsertPasswordHash(
+        userId: UUID,
+        newPasswordHash: String,
+    ) {
+        if (!updatePasswordHash(userId, newPasswordHash)) {
+            create(UserCredential(userId = userId, passwordHash = newPasswordHash))
+        }
+    }
 }

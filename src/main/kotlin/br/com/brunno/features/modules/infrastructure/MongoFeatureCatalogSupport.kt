@@ -3,6 +3,8 @@ package br.com.brunno.features.modules.infrastructure
 import com.mongodb.WriteConcern
 import com.mongodb.client.MongoClient
 import com.mongodb.client.MongoCollection
+import com.mongodb.client.model.Accumulators
+import com.mongodb.client.model.Aggregates
 import com.mongodb.client.model.Filters
 import org.bson.Document
 import org.bson.conversions.Bson
@@ -93,6 +95,18 @@ internal object MongoFeatureCatalogSupport {
     ): Instant =
         doc.getDate(field)?.toInstant()
             ?: error("Missing date field $field")
+
+    fun countGroupedByFeatureId(collection: MongoCollection<Document>): Map<String, Long> {
+        val counts = LinkedHashMap<String, Long>()
+        collection
+            .aggregate(listOf(Aggregates.group("\$featureId", Accumulators.sum("count", 1L))))
+            .forEach { doc ->
+                val key = doc["_id"] as? String
+                val total = (doc["count"] as? Number)?.toLong() ?: 0L
+                if (key != null) counts[key] = total
+            }
+        return counts
+    }
 
     fun <T> safeMapDocuments(
         documents: Iterable<Document>,
