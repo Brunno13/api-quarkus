@@ -99,7 +99,7 @@ These items are not additional authorized delivery phases or a prescribed implem
 | Area | Technology | Status |
 |---|---|---|
 | Language & Build | **Kotlin 2.4.10**, **Gradle 9.8.1**, **Java 21 bytecode** | Validated |
-| Framework & DI | **Quarkus 3.40.1 LTS**, REST, Jackson, CDI / Arc | Validated |
+| Framework & DI | **Quarkus 3.40.2.1 LTS**, REST, Jackson, CDI / Arc | Validated |
 | Validation & Docs | Hibernate Validator, SmallRye OpenAPI / Swagger | Configured |
 | Database | **MongoDB 8.0 + Panache Kotlin (Repository pattern)** | V001–V004 required for active sessions |
 | Authentication | Profile-scoped mock, persisted login, first-ADMIN CLI, BCrypt, SmallRye JWT Verify / Build, RBAC | External-key startup checks, one-time ADMIN bootstrap, persisted login, RS256 issuance and RBAC validated; staged RSA rotation supported, production rotation rehearsal pending |
