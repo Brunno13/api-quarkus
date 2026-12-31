@@ -10,6 +10,13 @@ interface TokenIssuer {
         user: User,
         sessionId: UUID,
     ): IssuedAccessToken
+
+    /** Issues an access token bound to [sessionId] with an explicit lifetime in seconds. */
+    fun issue(
+        user: User,
+        sessionId: UUID,
+        ttlSeconds: Long,
+    ): IssuedAccessToken = issue(user, sessionId)
 }
 
 class IssuedAccessToken(

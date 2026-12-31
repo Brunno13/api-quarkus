@@ -3,6 +3,7 @@ package br.com.brunno.support
 import br.com.brunno.features.auth.application.IssuedAccessToken
 import br.com.brunno.features.auth.application.TokenIssuer
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.users.domain.User
@@ -81,12 +82,16 @@ class TestAuthSessionRepository : AuthSessionRepository {
         idleExpiresAt: Instant,
         userAgent: String?,
         ipAddress: String?,
+        expectedChannel: AuthSessionChannel?,
+        maxRotations: Int,
     ): AuthSession? {
         var result: AuthSession? = null
         sessions.computeIfPresent(sessionId) { _, current ->
             val eligible =
                 current.status == AuthSessionStatus.ACTIVE &&
                     current.currentTokenHash == expectedCurrentHash &&
+                    (expectedChannel == null || current.channel == expectedChannel) &&
+                    current.usedTokenHashes.size < maxRotations &&
                     now.isBefore(current.absoluteExpiresAt) &&
                     now.isBefore(current.idleExpiresAt)
             if (!eligible) {
@@ -99,6 +104,7 @@ class TestAuthSessionRepository : AuthSessionRepository {
                     idleExpiresAt = idleExpiresAt,
                     userAgent = AuthSession.sanitizeUserAgent(userAgent) ?: current.userAgent,
                     ipAddress = AuthSession.sanitizeIpAddress(ipAddress) ?: current.ipAddress,
+                    maxRotations = maxRotations,
                 )
             result = rotated
             rotated
@@ -147,6 +153,12 @@ class TestTokenIssuer : TokenIssuer {
     override fun issue(
         user: User,
         sessionId: UUID,
+    ): IssuedAccessToken = issue(user, sessionId, 900L)
+
+    override fun issue(
+        user: User,
+        sessionId: UUID,
+        ttlSeconds: Long,
     ): IssuedAccessToken {
         failure?.let { throw it }
         val now = Instant.now()
@@ -158,9 +170,9 @@ class TestTokenIssuer : TokenIssuer {
                 .groups(user.roles.map { it.name }.toSet())
                 .claim("sid", sessionId.toString())
                 .claim("iat", now.epochSecond)
-                .claim("exp", now.plusSeconds(900).epochSecond)
+                .claim("exp", now.plusSeconds(ttlSeconds).epochSecond)
                 .sign()
-        return IssuedAccessToken(token, 900L)
+        return IssuedAccessToken(token, ttlSeconds)
     }
 
     companion object {

@@ -273,6 +273,7 @@ object MessageKeys {
     const val ERROR_AUTH_USER_CREDENTIAL_EXISTS = "error.auth.user_credential_exists"
     const val ERROR_AUTH_USER_NOT_FOUND = "error.auth.user_not_found"
     const val ERROR_AUTH_INVALID_TOKEN = "error.auth.invalid_token"
+    const val ERROR_AUTH_WEB_ORIGIN_REJECTED = "error.auth.web_origin_rejected"
 
     const val ERROR_SESSION_REVOKED = "error.session.revoked"
     const val ERROR_SESSION_NOT_FOUND = "error.session.not_found"

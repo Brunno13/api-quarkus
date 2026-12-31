@@ -72,6 +72,7 @@ class ActiveSessionsResourceTest {
         assertTrue(thirdParty.id.toString() !in ids)
         val currentFlags = response.getList<Boolean>("sessions.current")
         assertEquals(1, currentFlags.count { it })
+        assertEquals(listOf("MOBILE", "MOBILE"), response.getList<String>("sessions.channel"))
     }
 
     @Test

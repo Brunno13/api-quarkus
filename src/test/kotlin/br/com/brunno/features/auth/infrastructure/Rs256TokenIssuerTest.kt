@@ -92,6 +92,16 @@ class Rs256TokenIssuerTest {
         assertThrows(IllegalArgumentException::class.java) {
             issuer(ttlSeconds = 3601)
         }
+        val webIssued = issuer().issue(user, sessionId, 300L)
+        val webPayload = json.readTree(decode(webIssued.accessToken.split('.')[1]))
+        assertEquals(300L, webIssued.expiresInSeconds)
+        assertEquals(clock.instant().epochSecond + 300L, webPayload["exp"].asLong())
+        assertThrows(IllegalArgumentException::class.java) {
+            issuer().issue(user, sessionId, 0L)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            issuer().issue(user, sessionId, 3601L)
+        }
     }
 
     @Test

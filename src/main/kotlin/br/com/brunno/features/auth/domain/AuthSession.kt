@@ -16,6 +16,12 @@ enum class AuthSessionStatus {
     REVOKED,
 }
 
+/** Client channel bound to a persisted refresh session (AQK-31). */
+enum class AuthSessionChannel {
+    MOBILE,
+    WEB,
+}
+
 /**
  * A refresh session owned by exactly one user.
  *
@@ -38,6 +44,7 @@ class AuthSession(
     revokedAt: Instant?,
     userAgent: String? = null,
     ipAddress: String? = null,
+    val channel: AuthSessionChannel = AuthSessionChannel.MOBILE,
 ) {
     val createdAt = createdAt.sessionTime()
     val lastUsedAt = lastUsedAt.sessionTime()
@@ -81,14 +88,18 @@ class AuthSession(
         idleExpiresAt: Instant,
         userAgent: String? = this.userAgent,
         ipAddress: String? = this.ipAddress,
+        maxRotations: Int = MAX_ROTATIONS,
     ): AuthSession {
+        require(maxRotations in 1..MAX_ROTATIONS) {
+            "Rotation capacity must be between 1 and $MAX_ROTATIONS"
+        }
         require(HASH_PATTERN.matches(newTokenHash)) {
             "Current token hash must be lowercase SHA-256 hex"
         }
         require(newTokenHash != currentTokenHash) {
             "Rotation requires a fresh token hash"
         }
-        require(usedTokenHashes.size < MAX_ROTATIONS && newTokenHash !in usedTokenHashes) {
+        require(usedTokenHashes.size < maxRotations && newTokenHash !in usedTokenHashes) {
             "Rotation requires capacity and an unused successor"
         }
         require(isActiveAt(now)) { "Only active sessions may rotate" }
@@ -111,6 +122,7 @@ class AuthSession(
             revokedAt = revokedAt,
             userAgent = sanitizeUserAgent(userAgent) ?: this.userAgent,
             ipAddress = sanitizeIpAddress(ipAddress) ?: this.ipAddress,
+            channel = channel,
         )
     }
 
@@ -133,11 +145,12 @@ class AuthSession(
             revokedAt = now,
             userAgent = userAgent,
             ipAddress = ipAddress,
+            channel = channel,
         )
     }
 
     override fun toString(): String =
-        "AuthSession(id=$id, userId=$userId, status=$status, " +
+        "AuthSession(id=$id, userId=$userId, status=$status, channel=$channel, " +
             "createdAt=$createdAt, lastUsedAt=$lastUsedAt, " +
             "absoluteExpiresAt=$absoluteExpiresAt, idleExpiresAt=$idleExpiresAt)"
 
@@ -172,6 +185,7 @@ class AuthSession(
             idleExpiresAt: Instant,
             userAgent: String? = null,
             ipAddress: String? = null,
+            channel: AuthSessionChannel = AuthSessionChannel.MOBILE,
         ): AuthSession =
             AuthSession(
                 id = UUID.randomUUID(),
@@ -186,6 +200,7 @@ class AuthSession(
                 revokedAt = null,
                 userAgent = userAgent,
                 ipAddress = ipAddress,
+                channel = channel,
             )
     }
 }

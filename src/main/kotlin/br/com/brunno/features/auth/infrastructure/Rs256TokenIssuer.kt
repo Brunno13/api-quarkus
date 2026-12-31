@@ -24,7 +24,7 @@ class JwtTokenPolicy(
         }
     }
 
-    private companion object {
+    companion object {
         const val MAX_TTL_SECONDS = 3600L
     }
 }
@@ -45,9 +45,18 @@ class Rs256TokenIssuer internal constructor(
     override fun issue(
         user: User,
         sessionId: UUID,
+    ): IssuedAccessToken = issue(user, sessionId, policy.ttlSeconds)
+
+    override fun issue(
+        user: User,
+        sessionId: UUID,
+        ttlSeconds: Long,
     ): IssuedAccessToken {
+        require(ttlSeconds in 1..JwtTokenPolicy.MAX_TTL_SECONDS) {
+            "Access token lifetime must be between 1 and ${JwtTokenPolicy.MAX_TTL_SECONDS} seconds"
+        }
         val issuedAt = clock.instant().epochSecond
-        val expiresAt = Math.addExact(issuedAt, policy.ttlSeconds)
+        val expiresAt = Math.addExact(issuedAt, ttlSeconds)
 
         val signedToken =
             Jwt
@@ -65,6 +74,6 @@ class Rs256TokenIssuer internal constructor(
                 .keyId(verificationKeys.activeId)
                 .sign(signingKey)
 
-        return IssuedAccessToken(signedToken, policy.ttlSeconds)
+        return IssuedAccessToken(signedToken, ttlSeconds)
     }
 }

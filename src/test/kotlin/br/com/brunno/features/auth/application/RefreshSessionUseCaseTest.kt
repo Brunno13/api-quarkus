@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.users.domain.User
@@ -284,18 +285,22 @@ class RefreshSessionUseCaseTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? {
             var result: AuthSession? = null
             sessions.computeIfPresent(sessionId) { _, current ->
                 val eligible =
                     current.status == AuthSessionStatus.ACTIVE &&
                         current.currentTokenHash == expectedCurrentHash &&
+                        (expectedChannel == null || current.channel == expectedChannel) &&
+                        current.usedTokenHashes.size < maxRotations &&
                         now.isBefore(current.absoluteExpiresAt) &&
                         now.isBefore(current.idleExpiresAt)
                 if (!eligible) {
                     return@computeIfPresent current
                 }
-                val rotated = current.rotated(newTokenHash, now, idleExpiresAt)
+                val rotated = current.rotated(newTokenHash, now, idleExpiresAt, maxRotations = maxRotations)
                 result = rotated
                 rotated
             }
@@ -337,11 +342,13 @@ class RefreshSessionUseCaseTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? {
             rotations++
             val current = findById(sessionId) ?: return null
             // The winner already consumed the presented hash.
-            seed(current.rotated(newTokenHash, now, idleExpiresAt))
+            seed(current.rotated(newTokenHash, now, idleExpiresAt, maxRotations = maxRotations))
             return null
         }
     }

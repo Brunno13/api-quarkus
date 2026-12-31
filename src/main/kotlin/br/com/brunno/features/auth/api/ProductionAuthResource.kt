@@ -2,25 +2,17 @@ package br.com.brunno.features.auth.api
 
 import br.com.brunno.features.auth.api.dto.LoginRequest
 import br.com.brunno.features.auth.api.dto.PersistedLoginResponse
-import br.com.brunno.features.auth.application.InvalidCredentialsException
 import br.com.brunno.features.auth.application.LoginPersistedUserUseCase
 import br.com.brunno.features.auth.application.LoginRateLimitAdmissionService
-import br.com.brunno.features.auth.application.LoginRateLimitExceededException
 import br.com.brunno.shared.error.ApiErrorResponse
-import br.com.brunno.shared.error.InvalidCredentialsExceptionMapper
-import br.com.brunno.shared.error.LoginRateLimitExceededExceptionMapper
-import br.com.brunno.shared.i18n.MessageKeys
-import com.fasterxml.jackson.databind.exc.MismatchedInputException
 import io.quarkus.arc.profile.IfBuildProfile
 import io.vertx.core.http.HttpServerRequest
-import jakarta.validation.ConstraintViolationException
 import jakarta.validation.Valid
 import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.POST
 import jakarta.ws.rs.Path
 import jakarta.ws.rs.Produces
-import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
@@ -107,42 +99,10 @@ class ProductionAuthResource(
 
     // Scoped to this resource. Never forward a parser, storage or signing exception to the logger.
     @ServerExceptionMapper
-    fun loginError(failure: Exception): Response =
-        when (failure) {
-            is InvalidCredentialsException -> {
-                credentialsMapper.toResponse(failure)
-            }
-
-            is LoginRateLimitExceededException -> {
-                rateLimitMapper.toResponse(failure)
-            }
-
-            is ConstraintViolationException, is MismatchedInputException -> {
-                invalidRequest()
-            }
-
-            is WebApplicationException -> {
-                AuthApiErrors.httpError(failure, ::invalidRequest, ::failedLogin)
-            }
-
-            else -> {
-                failedLogin()
-            }
-        }
-
-    private fun invalidRequest(): Response = AuthApiErrors.badRequest(MessageKeys.ERROR_AUTH_INVALID_LOGIN_REQUEST)
-
-    private fun failedLogin(): Response {
-        log.error("Login processing failed")
-        return AuthApiErrors.errorResponse(
-            Response.Status.INTERNAL_SERVER_ERROR,
-            MessageKeys.ERROR_AUTH_LOGIN_PROCESSING_FAILED,
-        )
-    }
+    fun loginError(failure: Exception): Response = AuthApiErrors.mapLoginFailure(failure, log, LOGIN_FAILED_LOG)
 
     private companion object {
+        const val LOGIN_FAILED_LOG = "Login processing failed"
         val log: Logger = Logger.getLogger(ProductionAuthResource::class.java)
-        val credentialsMapper = InvalidCredentialsExceptionMapper()
-        val rateLimitMapper = LoginRateLimitExceededExceptionMapper()
     }
 }

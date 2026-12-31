@@ -15,6 +15,7 @@ import br.com.brunno.features.auth.application.RefreshTokenGenerator
 import br.com.brunno.features.auth.application.SessionPolicy
 import br.com.brunno.features.auth.application.TokenIssuer
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.UserCredential
 import br.com.brunno.features.auth.domain.UserCredentialRepository
@@ -382,6 +383,8 @@ class ProductionAuthResourceUnitTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? = null
 
         override fun revokeIfActive(

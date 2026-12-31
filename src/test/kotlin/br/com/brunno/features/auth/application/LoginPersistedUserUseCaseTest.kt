@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.domain.UserCredential
@@ -131,9 +132,9 @@ class LoginPersistedUserUseCaseTest {
 
         assertSame(failure, thrown)
         assertEquals(1, issuer.calls)
-        // The session exists but its token was never delivered; expiry cleanup
-        // removes it. No credential material is returned to the caller.
         assertEquals(1, sessions.created.size)
+        // Best-effort compensation revokes the orphaned session immediately.
+        assertEquals(listOf(sessions.created.single().id), sessions.revoked)
     }
 
     @Test
@@ -255,6 +256,7 @@ class LoginPersistedUserUseCaseTest {
 
     private class RecordingSessions : AuthSessionRepository {
         val created = mutableListOf<AuthSession>()
+        val revoked = mutableListOf<UUID>()
         var failure: RuntimeException? = null
 
         override fun create(session: AuthSession): AuthSession {
@@ -280,12 +282,17 @@ class LoginPersistedUserUseCaseTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? = throw AssertionError("Unexpected rotation")
 
         override fun revokeIfActive(
             sessionId: UUID,
             now: Instant,
-        ): Boolean = throw AssertionError("Unexpected revocation")
+        ): Boolean {
+            revoked += sessionId
+            return true
+        }
 
         override fun revokeActiveByUserId(
             userId: UUID,

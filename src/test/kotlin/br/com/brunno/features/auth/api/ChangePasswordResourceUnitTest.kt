@@ -12,6 +12,7 @@ import br.com.brunno.features.auth.application.LoginRateLimitExceededException
 import br.com.brunno.features.auth.application.PasswordHasher
 import br.com.brunno.features.auth.application.SessionNotFoundException
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.domain.UserCredential
@@ -124,6 +125,8 @@ class ChangePasswordResourceUnitTest {
                             idleExpiresAt: Instant,
                             userAgent: String?,
                             ipAddress: String?,
+                            expectedChannel: AuthSessionChannel?,
+                            maxRotations: Int,
                         ): AuthSession? = null
 
                         override fun revokeIfActive(
@@ -281,6 +284,8 @@ class ChangePasswordResourceUnitTest {
                 idleExpiresAt: Instant,
                 userAgent: String?,
                 ipAddress: String?,
+                expectedChannel: AuthSessionChannel?,
+                maxRotations: Int,
             ): AuthSession? = error("unused")
 
             override fun revokeIfActive(

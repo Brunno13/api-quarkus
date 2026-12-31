@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import org.bson.Document
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -72,6 +73,34 @@ class MongoAuthSessionMapperTest {
         assertEquals(AuthSessionStatus.REVOKED, restored.status)
         assertEquals(setOf(hashB), restored.usedTokenHashes)
         assertEquals(revokedAt, restored.revokedAt)
+    }
+
+    @Test
+    fun `round trip preserves WEB channel and maps legacy documents without channel to MOBILE`() {
+        val web =
+            AuthSession(
+                id = sessionId,
+                userId = userId,
+                status = AuthSessionStatus.ACTIVE,
+                currentTokenHash = hashA,
+                usedTokenHashes = emptySet(),
+                createdAt = now,
+                lastUsedAt = now,
+                absoluteExpiresAt = now.plusSeconds(28_800L),
+                idleExpiresAt = now.plusSeconds(1_800L),
+                revokedAt = null,
+                channel = AuthSessionChannel.WEB,
+            )
+        val doc = MongoAuthSessionMapper.toDocument(web)
+        assertEquals("WEB", doc[MongoAuthSessionMapper.CHANNEL_FIELD])
+        assertEquals(AuthSessionChannel.WEB, MongoAuthSessionMapper.toDomain(doc).channel)
+
+        val legacy = MongoAuthSessionMapper.toDocument(session())
+        legacy.remove(MongoAuthSessionMapper.CHANNEL_FIELD)
+        assertEquals(AuthSessionChannel.MOBILE, MongoAuthSessionMapper.toDomain(legacy).channel)
+
+        assertInvalid(MongoAuthSessionMapper.CHANNEL_FIELD, "DESKTOP")
+        assertInvalid(MongoAuthSessionMapper.CHANNEL_FIELD, 99)
     }
 
     @Test

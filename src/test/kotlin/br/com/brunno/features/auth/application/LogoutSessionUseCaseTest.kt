@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -124,6 +125,8 @@ class LogoutSessionUseCaseTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? = throw AssertionError("Unexpected rotation")
 
         override fun revokeIfActive(

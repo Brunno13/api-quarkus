@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import org.bson.Document
@@ -16,6 +17,7 @@ object MongoAuthSessionMapper {
     const val ID_FIELD = "_id"
     const val USER_ID_FIELD = "userId"
     const val STATUS_FIELD = "status"
+    const val CHANNEL_FIELD = "channel"
     const val CURRENT_TOKEN_HASH_FIELD = "currentTokenHash"
     const val USED_TOKEN_HASHES_FIELD = "usedTokenHashes"
     const val CREATED_AT_FIELD = "createdAt"
@@ -30,6 +32,7 @@ object MongoAuthSessionMapper {
         Document(ID_FIELD, session.id.toString())
             .append(USER_ID_FIELD, session.userId.toString())
             .append(STATUS_FIELD, session.status.name)
+            .append(CHANNEL_FIELD, session.channel.name)
             .append(CURRENT_TOKEN_HASH_FIELD, session.currentTokenHash)
             .append(USED_TOKEN_HASHES_FIELD, session.usedTokenHashes.toList())
             .append(CREATED_AT_FIELD, Date.from(session.createdAt))
@@ -46,6 +49,7 @@ object MongoAuthSessionMapper {
         val id = requireUuid(document[ID_FIELD], "session ID")
         val userId = requireUuid(document[USER_ID_FIELD], "user ID")
         val status = requireStatus(document[STATUS_FIELD])
+        val channel = requireChannel(document[CHANNEL_FIELD])
         val usedHashes = requireHashList(document[USED_TOKEN_HASHES_FIELD])
 
         return AuthSession(
@@ -64,7 +68,19 @@ object MongoAuthSessionMapper {
                 },
             userAgent = requireOptionalString(document[USER_AGENT_FIELD], USER_AGENT_FIELD),
             ipAddress = requireOptionalString(document[IP_ADDRESS_FIELD], IP_ADDRESS_FIELD),
+            channel = channel,
         )
+    }
+
+    /** Legacy sessions stored before AQK-31 omit `channel` and map to [AuthSessionChannel.MOBILE]. */
+    fun requireChannel(value: Any?): AuthSessionChannel {
+        if (value == null) return AuthSessionChannel.MOBILE
+        require(value is String) { "MongoDB auth session channel must be a string" }
+        return try {
+            AuthSessionChannel.valueOf(value)
+        } catch (error: IllegalArgumentException) {
+            throw IllegalStateException("MongoDB auth session channel is unknown", error)
+        }
     }
 
     private fun requireOptionalString(

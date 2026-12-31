@@ -111,7 +111,7 @@ class AuthSessionResource(
         if (request == null) throw BadRequestException()
 
         val userAgent = httpRequest.getHeader("User-Agent")
-        val ipAddress = httpRequest.remoteAddress()?.hostAddress()
+        val ipAddress = AuthApiErrors.optionalClientIp(httpRequest)
         return PersistedLoginResponse.from(
             refreshSessionUseCase.execute(request.refreshToken, userAgent, ipAddress),
         )

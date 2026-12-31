@@ -1,12 +1,14 @@
 package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionState
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.domain.canonicalSessionUuid
 import br.com.brunno.features.auth.domain.sessionTime
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ABSOLUTE_EXPIRES_AT_FIELD
+import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.CHANNEL_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.CURRENT_TOKEN_HASH_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.IDLE_EXPIRES_AT_FIELD
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper.ID_FIELD
@@ -94,8 +96,9 @@ class MongoAuthSessionRepository internal constructor(
                         ID_FIELD,
                         USER_ID_FIELD,
                         STATUS_FIELD,
-                        MongoAuthSessionMapper.ABSOLUTE_EXPIRES_AT_FIELD,
-                        MongoAuthSessionMapper.IDLE_EXPIRES_AT_FIELD,
+                        CHANNEL_FIELD,
+                        ABSOLUTE_EXPIRES_AT_FIELD,
+                        IDLE_EXPIRES_AT_FIELD,
                     ),
                 ).first()
                 ?: return null
@@ -107,6 +110,7 @@ class MongoAuthSessionRepository internal constructor(
                 ?: error("MongoDB auth session user ID is invalid")
         val statusName = document[STATUS_FIELD] as? String ?: error("MongoDB auth session status must be a string")
         val status = AuthSessionStatus.valueOf(statusName)
+        val channel = MongoAuthSessionMapper.requireChannel(document[CHANNEL_FIELD])
         val absoluteExpiresAt =
             (document[ABSOLUTE_EXPIRES_AT_FIELD] as? Date)?.toInstant()
                 ?: error("MongoDB auth session absoluteExpiresAt must be a date")
@@ -119,23 +123,38 @@ class MongoAuthSessionRepository internal constructor(
             status = status,
             absoluteExpiresAt = absoluteExpiresAt,
             idleExpiresAt = idleExpiresAt,
+            channel = channel,
         )
     }
 
     override fun findActiveByUserId(
         userId: UUID,
         now: Instant,
+    ): List<AuthSession> = findActiveSessions(userId, now, channel = null)
+
+    override fun findActiveByUserIdAndChannel(
+        userId: UUID,
+        channel: AuthSessionChannel,
+        now: Instant,
+    ): List<AuthSession> = findActiveSessions(userId, now, channel = channel)
+
+    private fun findActiveSessions(
+        userId: UUID,
+        now: Instant,
+        channel: AuthSessionChannel?,
     ): List<AuthSession> {
         val current = Date.from(now.sessionTime())
+        val filters =
+            mutableListOf(
+                Filters.eq(USER_ID_FIELD, userId.toString()),
+                Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, current),
+                Filters.gt(IDLE_EXPIRES_AT_FIELD, current),
+            )
+        channel?.let { filters += channelFilter(it) }
         return collection
-            .find(
-                Filters.and(
-                    Filters.eq(USER_ID_FIELD, userId.toString()),
-                    Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
-                    Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, current),
-                    Filters.gt(IDLE_EXPIRES_AT_FIELD, current),
-                ),
-            ).sort(Sorts.descending(LAST_USED_AT_FIELD))
+            .find(Filters.and(filters))
+            .sort(Sorts.descending(LAST_USED_AT_FIELD))
             .map(MongoAuthSessionMapper::toDomain)
             .toList()
     }
@@ -150,6 +169,7 @@ class MongoAuthSessionRepository internal constructor(
             ).first()
             ?.let(MongoAuthSessionMapper::toDomain)
 
+    @Suppress("LongParameterList")
     override fun rotateCurrentTokenHash(
         sessionId: UUID,
         expectedCurrentHash: String,
@@ -158,6 +178,8 @@ class MongoAuthSessionRepository internal constructor(
         idleExpiresAt: Instant,
         userAgent: String?,
         ipAddress: String?,
+        expectedChannel: AuthSessionChannel?,
+        maxRotations: Int,
     ): AuthSession? {
         // Validate before mutating: a malformed or repeated hash must fail
         // closed without corrupting the stored session state.
@@ -167,18 +189,22 @@ class MongoAuthSessionRepository internal constructor(
         require(newTokenHash != expectedCurrentHash) {
             "Rotation requires a fresh token hash"
         }
+        require(maxRotations in 1..AuthSession.MAX_ROTATIONS) {
+            "Rotation capacity must be between 1 and ${AuthSession.MAX_ROTATIONS}"
+        }
         if (!idleExpiresAt.sessionTime().isAfter(now.sessionTime())) return null
-        val filter =
-            Filters.and(
+        val conditions =
+            mutableListOf(
                 Filters.eq(ID_FIELD, sessionId.toString()),
                 Filters.eq(CURRENT_TOKEN_HASH_FIELD, expectedCurrentHash),
                 Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
                 Filters.lte(LAST_USED_AT_FIELD, Date.from(now)),
                 Filters.nin(USED_TOKEN_HASHES_FIELD, expectedCurrentHash, newTokenHash),
-                Filters.exists("$USED_TOKEN_HASHES_FIELD.${AuthSession.MAX_ROTATIONS - 1}", false),
+                Filters.exists("$USED_TOKEN_HASHES_FIELD.${maxRotations - 1}", false),
                 Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, Date.from(now)),
                 Filters.gt(IDLE_EXPIRES_AT_FIELD, Date.from(now)),
             )
+        expectedChannel?.let { conditions += channelFilter(it) }
         val updates =
             mutableListOf(
                 Updates.set(CURRENT_TOKEN_HASH_FIELD, newTokenHash),
@@ -190,12 +216,27 @@ class MongoAuthSessionRepository internal constructor(
         AuthSession.sanitizeIpAddress(ipAddress)?.let { updates += Updates.set(IP_ADDRESS_FIELD, it) }
         val document =
             collection.findOneAndUpdate(
-                filter,
+                Filters.and(conditions),
                 Updates.combine(updates),
                 FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
             )
         return document?.let(MongoAuthSessionMapper::toDomain)
     }
+
+    private fun channelFilter(channel: AuthSessionChannel) =
+        when (channel) {
+            AuthSessionChannel.MOBILE -> {
+                Filters.or(
+                    Filters.eq(CHANNEL_FIELD, AuthSessionChannel.MOBILE.name),
+                    Filters.exists(CHANNEL_FIELD, false),
+                    Filters.eq(CHANNEL_FIELD, null),
+                )
+            }
+
+            AuthSessionChannel.WEB -> {
+                Filters.eq(CHANNEL_FIELD, AuthSessionChannel.WEB.name)
+            }
+        }
 
     override fun revokeIfActive(
         sessionId: UUID,

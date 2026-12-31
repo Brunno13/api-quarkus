@@ -102,7 +102,15 @@ class ActiveSessionIdentityAugmentor
             val method = routingContext.request().method().name()
             val path = normalizedPath(routingContext)
             return method == "OPTIONS" ||
-                (method == "POST" && (path == "/auth/login" || path == "/auth/refresh")) ||
+                (
+                    method == "POST" &&
+                        (
+                            path == "/auth/login" ||
+                                path == "/auth/refresh" ||
+                                path == "/auth/web/login" ||
+                                path == "/auth/web/refresh"
+                        )
+                ) ||
                 (
                     method == "GET" &&
                         (
@@ -121,7 +129,7 @@ class ActiveSessionIdentityAugmentor
             if (routingContext == null) return false
             val method = routingContext.request().method().name()
             val path = normalizedPath(routingContext)
-            val isLogout = method == "POST" && path == "/auth/logout"
+            val isLogout = method == "POST" && (path == "/auth/logout" || path == "/auth/web/logout")
             val isSelfDelete =
                 method == "DELETE" &&
                     path.startsWith(SESSIONS_PATH_PREFIX) &&

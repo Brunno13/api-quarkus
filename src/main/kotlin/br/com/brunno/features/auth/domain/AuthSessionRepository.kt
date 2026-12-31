@@ -25,6 +25,7 @@ interface AuthSessionRepository {
                 status = it.status,
                 absoluteExpiresAt = it.absoluteExpiresAt,
                 idleExpiresAt = it.idleExpiresAt,
+                channel = it.channel,
             )
         }
 
@@ -34,6 +35,13 @@ interface AuthSessionRepository {
         now: Instant,
     ): List<AuthSession>
 
+    /** Finds active sessions owned by [userId] bound to [channel], newest activity first. */
+    fun findActiveByUserIdAndChannel(
+        userId: UUID,
+        channel: AuthSessionChannel,
+        now: Instant,
+    ): List<AuthSession> = findActiveByUserId(userId, now).filter { it.channel == channel }
+
     /** Finds the session whose current or already used hash matches [tokenHash]. */
     fun findByTokenHash(tokenHash: String): AuthSession?
 
@@ -42,8 +50,9 @@ interface AuthSessionRepository {
      * expected hash is still current and both deadlines are in the future at
      * [now]. The successor must be absent from history, with capacity for one
      * more entry. Time cannot regress and idle expiry must be strictly later
-     * than rotation at millisecond precision. A miss alone never proves replay.
-     * Returns the updated session, or null when the condition failed.
+     * than rotation at millisecond precision. When [expectedChannel] is set,
+     * only sessions belonging to that channel match. A miss alone never proves
+     * replay. Returns the updated session, or null when the condition failed.
      */
     fun rotateCurrentTokenHash(
         sessionId: UUID,
@@ -53,6 +62,8 @@ interface AuthSessionRepository {
         idleExpiresAt: Instant,
         userAgent: String? = null,
         ipAddress: String? = null,
+        expectedChannel: AuthSessionChannel? = null,
+        maxRotations: Int = AuthSession.MAX_ROTATIONS,
     ): AuthSession?
 
     /** Atomically revokes an active session. Returns true when this call revoked it. */
