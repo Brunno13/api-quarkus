@@ -105,6 +105,10 @@ class InMemoryFeatureDefinitionRepository : FeatureDefinitionRepository {
             .count { it.groupId == groupId }
             .toLong()
 
+    override fun countAll(): Long = items.size.toLong()
+
+    override fun countByEnabled(enabled: Boolean): Long = items.values.count { it.enabled == enabled }.toLong()
+
     override fun save(definition: FeatureDefinition): FeatureDefinition = definition.also { items[it.id] = it }
 
     override fun deleteById(id: String): Boolean = items.remove(id) != null
@@ -113,33 +117,51 @@ class InMemoryFeatureDefinitionRepository : FeatureDefinitionRepository {
 @Alternative
 @ApplicationScoped
 class InMemoryUserFeaturePermissionRepository : UserFeaturePermissionRepository {
-    private val items = ConcurrentHashMap.newKeySet<Pair<UUID, String>>()
+    private val items = ConcurrentHashMap<Pair<UUID, String>, UserFeaturePermission>()
 
     fun reset() = items.clear()
 
     override fun findFeatureIdsByUser(userId: UUID): Set<String> =
-        items
+        items.keys
             .filter { it.first == userId }
             .map { it.second }
             .toSet()
 
+    override fun findByUser(userId: UUID): List<UserFeaturePermission> =
+        items.values
+            .filter { it.userId == userId }
+            .sortedBy { it.featureId }
+
+    override fun findByFeatureId(featureId: String): List<UserFeaturePermission> =
+        items.values
+            .filter { it.featureId == featureId }
+            .sortedBy { it.userId.toString() }
+
+    override fun countByFeatureId(featureId: String): Long = items.keys.count { it.second == featureId }.toLong()
+
+    override fun countGroupedByFeatureId(): Map<String, Long> =
+        items.keys
+            .groupingBy { it.second }
+            .eachCount()
+            .mapValues { it.value.toLong() }
+
     override fun hasPermission(
         userId: UUID,
         featureId: String,
-    ): Boolean = (userId to featureId) in items
+    ): Boolean = items.containsKey(userId to featureId)
 
     override fun grant(permission: UserFeaturePermission): UserFeaturePermission {
-        items += permission.userId to permission.featureId
+        items[permission.userId to permission.featureId] = permission
         return permission
     }
 
     override fun revoke(
         userId: UUID,
         featureId: String,
-    ): Boolean = items.remove(userId to featureId)
+    ): Boolean = items.remove(userId to featureId) != null
 
     override fun deleteByFeatureId(featureId: String) {
-        items.removeIf { it.second == featureId }
+        items.keys.removeIf { it.second == featureId }
     }
 }
 
@@ -159,6 +181,33 @@ class InMemoryFeatureSummaryRepository : FeatureSummaryRepository {
         items
             .filterKeys { it.first == userId }
             .mapKeys { it.key.second }
+
+    override fun countByFeatureId(featureId: String): Long = items.keys.count { it.second == featureId }.toLong()
+
+    override fun countGroupedByFeatureId(): Map<String, Long> =
+        items.keys
+            .groupingBy { it.second }
+            .eachCount()
+            .mapValues { it.value.toLong() }
+
+    override fun findPageByFeatureId(
+        featureId: String,
+        page: Int,
+        size: Int,
+    ): Pair<List<StoredFeatureSummary>, Long> {
+        val matching =
+            items.values
+                .filter { it.featureId == featureId }
+                .sortedWith(compareByDescending<StoredFeatureSummary> { it.updatedAt }.thenBy { it.userId.toString() })
+        val from = page.toLong() * size.toLong()
+        val sliced =
+            if (from >= matching.size.toLong()) {
+                emptyList()
+            } else {
+                matching.subList(from.toInt(), minOf(matching.size, from.toInt() + size))
+            }
+        return sliced to matching.size.toLong()
+    }
 
     override fun save(summary: StoredFeatureSummary): StoredFeatureSummary {
         items[summary.userId to summary.featureId] = summary

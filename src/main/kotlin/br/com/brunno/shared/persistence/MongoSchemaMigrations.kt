@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in versioned MongoDB migrations (`V001`–`V007`) compatible with
+ * Built-in versioned MongoDB migrations (`V001`–`V008`) compatible with
  * `schema_migrations` and the offline `db/migrations/V00*.js` scripts.
  *
  * Every migration is idempotent: on an already-migrated database it verifies
@@ -30,9 +30,11 @@ object MongoSchemaMigrations {
     private const val V005_ID = "V005__feature_modules"
     private const val V006_ID = "V006__i18n_messages"
     private const val V007_ID = "V007__auth_sessions_channel"
+    private const val V008_ID = "V008__users_admin_indexes"
 
     private const val USERS_COLLECTION = "users"
     private const val USERS_EMAIL_INDEX = "ux_users_email"
+    private const val USERS_ADMIN_INDEX = "ix_users_enabled_roles"
     private const val CREDENTIALS_COLLECTION = "user_credentials"
     private const val SESSIONS_COLLECTION = "auth_sessions"
     private const val SESSIONS_CURRENT_INDEX = "ux_auth_sessions_current_token_hash"
@@ -57,6 +59,7 @@ object MongoSchemaMigrations {
             V005FeatureModules(),
             V006I18nMessages(),
             V007AuthSessionsChannel(),
+            V008UsersAdminIndexes(),
         )
 
     private class V001UsersEmailUnique : MongoSchemaMigration {
@@ -598,6 +601,42 @@ object MongoSchemaMigrations {
         }
     }
 
+    private class V008UsersAdminIndexes : MongoSchemaMigration {
+        override val id: String = V008_ID
+
+        override fun execute(database: MongoDatabase): MigrationOutcome {
+            requirePrevious(database, id, V007_ID)
+            val alreadyApplied = requireExistingCollection(database, id, USERS_COLLECTION)
+            val users = database.getCollection(USERS_COLLECTION)
+            val invalid =
+                users
+                    .find(
+                        Document(
+                            "\$or",
+                            listOf(
+                                optionalTypeCheck("enabled", "bool"),
+                                optionalTypeCheck("createdAt", "date"),
+                                optionalTypeCheck("lastLoginAt", "date"),
+                            ),
+                        ),
+                    ).projection(Projections.include("_id"))
+                    .first()
+            if (invalid != null) {
+                fail(id, "$USERS_COLLECTION contains invalid administrative metadata")
+            }
+            val key = Document("enabled", 1).append("roles", 1)
+            val changed = ensureStandardIndex(id, users, USERS_ADMIN_INDEX, key, unique = false)
+            if (!alreadyApplied) {
+                recordApplied(database, id)
+            }
+            return if (alreadyApplied && !changed) {
+                MigrationOutcome.ALREADY_APPLIED
+            } else {
+                MigrationOutcome.APPLIED
+            }
+        }
+    }
+
     private fun ensureStandardIndex(
         migrationId: String,
         collection: MongoCollection<Document>,
@@ -725,9 +764,9 @@ private fun requireExistingCollection(
     return alreadyApplied
 }
 
-private fun optionalStringCheck(
+private fun optionalNonNullCheck(
     field: String,
-    invalidStringCondition: Document,
+    invalidCondition: Document,
 ): Document =
     Document(field, Document("\$exists", true))
         .append(
@@ -736,15 +775,34 @@ private fun optionalStringCheck(
                 "\$and",
                 listOf(
                     Document("\$ne", listOf(Document("\$type", "\$$field"), "null")),
-                    Document(
-                        "\$cond",
-                        Document("if", Document("\$eq", listOf(Document("\$type", "\$$field"), "string")))
-                            .append("then", invalidStringCondition)
-                            .append("else", true),
-                    ),
+                    invalidCondition,
                 ),
             ),
         )
+
+private fun optionalStringCheck(
+    field: String,
+    invalidStringCondition: Document,
+): Document =
+    optionalNonNullCheck(
+        field = field,
+        invalidCondition =
+            Document(
+                "\$cond",
+                Document("if", Document("\$eq", listOf(Document("\$type", "\$$field"), "string")))
+                    .append("then", invalidStringCondition)
+                    .append("else", true),
+            ),
+    )
+
+private fun optionalTypeCheck(
+    field: String,
+    expectedType: String,
+): Document =
+    optionalNonNullCheck(
+        field = field,
+        invalidCondition = Document("\$ne", listOf(Document("\$type", "\$$field"), expectedType)),
+    )
 
 private fun notType(
     field: String,

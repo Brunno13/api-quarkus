@@ -222,6 +222,8 @@ data class I18nEntry(
 interface I18nMessageRepository {
     fun findAll(): List<I18nEntry>
 
+    fun countAll(): Long = findAll().size.toLong()
+
     fun findByKey(key: String): I18nEntry?
 
     fun save(entry: I18nEntry): I18nEntry
@@ -238,9 +240,20 @@ interface I18nMessageRepository {
     fun deleteByKey(key: String): Boolean
 }
 
+/** Reference to a catalog resource using an i18n dictionary key (AQK-32). */
+data class I18nUsageReference(
+    val type: String,
+    val id: String,
+    val field: String,
+)
+
 /** Optional SPI implemented by modules referencing i18n keys (prevents deleting keys in use). */
 fun interface I18nUsageChecker {
     fun isKeyInUse(key: String): Boolean
+
+    fun findUsages(key: String): List<I18nUsageReference> = emptyList()
+
+    fun findAllUsages(): Map<String, List<I18nUsageReference>> = emptyMap()
 }
 
 class InvalidI18nDataException(
@@ -285,6 +298,12 @@ object MessageKeys {
 
     const val ERROR_USER_EMAIL_ALREADY_EXISTS = "error.user.email_already_exists"
     const val ERROR_USER_INVALID_EMAIL_FORMAT = "error.user.invalid_email_format"
+    const val ERROR_USER_NOT_FOUND = "error.user.not_found"
+    const val ERROR_USER_INVALID_REQUEST = "error.user.invalid_request"
+    const val ERROR_USER_CANNOT_MODIFY_SELF = "error.user.cannot_modify_self"
+    const val ERROR_USER_LAST_ADMIN_REQUIRED = "error.user.last_admin_required"
+    const val ERROR_USER_PROCESSING_FAILED = "error.user.processing_failed"
+    const val ERROR_ADMIN_INVALID_PAGINATION = "error.admin.invalid_pagination"
 
     const val ERROR_PROFILE_INVALID_REQUEST = "error.profile.invalid_request"
     const val ERROR_PROFILE_INVALID_NAME = "error.profile.invalid_name"

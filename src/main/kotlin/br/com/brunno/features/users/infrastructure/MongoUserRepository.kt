@@ -7,13 +7,13 @@ import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
 import br.com.brunno.features.users.domain.UserProfileRepository
 import com.mongodb.MongoException
 import com.mongodb.client.model.Filters
-import com.mongodb.client.model.FindOneAndUpdateOptions
-import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.Updates
 import io.quarkus.arc.properties.IfBuildProperty
 import io.quarkus.mongodb.panache.kotlin.PanacheMongoRepositoryBase
 import jakarta.enterprise.context.ApplicationScoped
 import org.bson.conversions.Bson
+import java.time.Instant
+import java.util.Date
 import java.util.UUID
 
 @ApplicationScoped
@@ -39,37 +39,19 @@ class MongoUserRepository :
         try {
             persist(document)
         } catch (error: MongoException) {
-            val isDuplicateEmail =
-                error.code == 11000 &&
-                    error.message.orEmpty().contains(
-                        "ux_users_email",
-                    )
-
-            if (isDuplicateEmail) {
+            if (isDuplicateUserEmail(error)) {
                 throw UserEmailAlreadyExistsException(error)
             }
-
             throw error
         }
 
         return MongoUserMapper.toDomain(document)
     }
 
-    private fun updateProfile(
-        filter: Bson,
-        change: Bson,
-    ): User? =
-        mongoCollection()
-            .findOneAndUpdate(
-                filter,
-                change,
-                FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER),
-            )?.let(MongoUserMapper::toDomain)
-
     override fun updateName(
         id: UUID,
         name: String,
-    ): User? = updateProfile(Filters.eq(ID_FIELD, id.toString()), Updates.set(NAME_FIELD, name))
+    ): User? = updateUserDocument(Filters.eq(ID_FIELD, id.toString()), Updates.set(NAME_FIELD, name))
 
     override fun reserveAvatar(
         id: UUID,
@@ -82,11 +64,7 @@ class MongoUserRepository :
                     Updates.set(UPLOAD, key),
                     Updates.set(
                         DEADLINE,
-                        java.util.Date.from(
-                            java.time.Instant
-                                .now()
-                                .plusSeconds(UPLOAD_TIMEOUT_SECONDS),
-                        ),
+                        Date.from(Instant.now().plusSeconds(UPLOAD_TIMEOUT_SECONDS)),
                     ),
                 ),
             ).matchedCount == 1L
@@ -137,7 +115,7 @@ class MongoUserRepository :
             changes.add(Updates.set(AVATAR_FIELD, MongoUserMapper.toAvatarDocument(avatar)))
         }
         if (expectedKey != null) changes.add(Updates.addToSet(PENDING, expectedKey))
-        return updateProfile(Filters.and(filters), Updates.combine(changes))
+        return updateUserDocument(Filters.and(filters), Updates.combine(changes))
     }
 
     companion object {
@@ -148,6 +126,10 @@ class MongoUserRepository :
         private const val UPLOAD_TIMEOUT_SECONDS = 300L
         const val ID_FIELD = "_id"
         const val NAME_FIELD = "name"
+        const val EMAIL_FIELD = "email"
+        const val ROLES_FIELD = "roles"
+        const val ENABLED_FIELD = "enabled"
+        const val LAST_LOGIN_AT_FIELD = "lastLoginAt"
         const val AVATAR_FIELD = "avatar"
         const val AVATAR_KEY_FIELD = "key"
     }

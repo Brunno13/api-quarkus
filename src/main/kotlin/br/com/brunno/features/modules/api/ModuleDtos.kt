@@ -154,17 +154,27 @@ data class FeatureGroupResponse(
     val id: String,
     val titleKey: String,
     val descriptionKey: String?,
+    val title: String? = null,
+    val description: String? = null,
     val order: Int,
     val enabled: Boolean,
+    val featureCount: Long = 0L,
 ) {
     companion object {
-        fun from(group: FeatureGroup): FeatureGroupResponse =
+        fun from(
+            group: FeatureGroup,
+            featureCount: Long = 0L,
+            translate: (String) -> String? = { null },
+        ): FeatureGroupResponse =
             FeatureGroupResponse(
                 id = group.id,
                 titleKey = group.titleKey,
                 descriptionKey = group.descriptionKey,
+                title = translate(group.titleKey),
+                description = group.descriptionKey?.let(translate),
                 order = group.order,
                 enabled = group.enabled,
+                featureCount = featureCount,
             )
     }
 }
@@ -217,6 +227,8 @@ data class FeatureDefinitionResponse(
     val groupId: String,
     val titleKey: String,
     val descriptionKey: String,
+    val title: String? = null,
+    val description: String? = null,
     val icon: String,
     val order: Int,
     val enabled: Boolean,
@@ -224,17 +236,27 @@ data class FeatureDefinitionResponse(
     val showOnHome: Boolean,
     val homeOrder: Int?,
     val homeActionLabelKey: String?,
+    val homeActionLabel: String? = null,
     val accessMode: String,
     val allowedRoles: List<String>,
     val config: Map<String, Any?>,
+    val restrictedUsersCount: Long = 0L,
+    val summariesCount: Long = 0L,
 ) {
     companion object {
-        fun from(def: FeatureDefinition): FeatureDefinitionResponse =
+        fun from(
+            def: FeatureDefinition,
+            restrictedUsersCount: Long = 0L,
+            summariesCount: Long = 0L,
+            translate: (String) -> String? = { null },
+        ): FeatureDefinitionResponse =
             FeatureDefinitionResponse(
                 id = def.id,
                 groupId = def.groupId,
                 titleKey = def.titleKey,
                 descriptionKey = def.descriptionKey,
+                title = translate(def.titleKey),
+                description = translate(def.descriptionKey),
                 icon = def.icon,
                 order = def.order,
                 enabled = def.enabled,
@@ -242,16 +264,37 @@ data class FeatureDefinitionResponse(
                 showOnHome = def.showOnHome,
                 homeOrder = def.homeOrder,
                 homeActionLabelKey = def.homeActionLabelKey,
+                homeActionLabel = def.homeActionLabelKey?.let(translate),
                 accessMode = def.accessMode.name,
                 allowedRoles = def.allowedRoles.sorted(),
                 config = def.config,
+                restrictedUsersCount = restrictedUsersCount,
+                summariesCount = summariesCount,
             )
     }
 }
 
+data class UserPermissionDetailResponse(
+    val featureId: String,
+    val grantedAt: String,
+    val grantedBy: String,
+    val grantedByName: String?,
+)
+
 data class UserFeaturePermissionsResponse(
     val userId: String,
     val featureIds: List<String>,
+    val permissions: List<UserPermissionDetailResponse> = emptyList(),
+)
+
+data class FeatureUserPermissionEntryResponse(
+    val userId: String,
+    val userName: String?,
+    val userEmail: String?,
+    val enabled: Boolean?,
+    val grantedAt: String,
+    val grantedBy: String,
+    val grantedByName: String?,
 )
 
 data class UserFeaturePermissionResponse(
@@ -280,6 +323,8 @@ data class UpsertFeatureSummaryRequest(
 
 data class FeatureSummaryAdminResponse(
     val userId: String,
+    val userName: String? = null,
+    val userEmail: String? = null,
     val featureId: String,
     val schemaVersion: Int,
     val badgeCount: Int?,
@@ -288,9 +333,15 @@ data class FeatureSummaryAdminResponse(
     val summary: Map<String, Any?>,
 ) {
     companion object {
-        fun from(stored: StoredFeatureSummary): FeatureSummaryAdminResponse =
+        fun from(
+            stored: StoredFeatureSummary,
+            userName: String? = null,
+            userEmail: String? = null,
+        ): FeatureSummaryAdminResponse =
             FeatureSummaryAdminResponse(
                 userId = stored.userId.toString(),
+                userName = userName,
+                userEmail = userEmail,
                 featureId = stored.featureId,
                 schemaVersion = stored.schemaVersion,
                 badgeCount = stored.badgeCount,

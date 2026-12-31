@@ -54,8 +54,8 @@ data class I18nSettings(
 @ApplicationScoped
 class I18nService internal constructor(
     val settings: I18nSettings,
-    private val repository: I18nMessageRepository?,
-    private val usageCheckers: List<I18nUsageChecker>,
+    internal val repository: I18nMessageRepository?,
+    internal val usageCheckers: List<I18nUsageChecker>,
     private val clock: Clock,
     private val httpHostEnabled: Boolean,
 ) {
@@ -295,4 +295,27 @@ private class I18nCache(
             if (fallback != null) prev + (key to fallback) else prev - key
         }
     }
+}
+
+internal fun I18nService.countEntries(): Long {
+    val repo = repository ?: error("I18n repository is not available")
+    return repo.countAll()
+}
+
+internal fun I18nService.findUsages(key: String): List<I18nUsageReference> {
+    val result = mutableListOf<I18nUsageReference>()
+    for (checker in usageCheckers) {
+        result += checker.findUsages(key)
+    }
+    return result
+}
+
+internal fun I18nService.findAllUsages(): Map<String, List<I18nUsageReference>> {
+    val merged = LinkedHashMap<String, MutableList<I18nUsageReference>>()
+    for (checker in usageCheckers) {
+        for ((key, refs) in checker.findAllUsages()) {
+            merged.getOrPut(key) { mutableListOf() }.addAll(refs)
+        }
+    }
+    return merged
 }

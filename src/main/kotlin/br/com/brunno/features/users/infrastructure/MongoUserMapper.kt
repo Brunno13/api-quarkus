@@ -5,6 +5,7 @@ import br.com.brunno.features.users.domain.UserAvatar
 import br.com.brunno.features.users.domain.UserEmail
 import br.com.brunno.features.users.domain.UserRole
 import java.time.Instant
+import java.util.Date
 import java.util.UUID
 
 object MongoUserMapper {
@@ -15,6 +16,9 @@ object MongoUserMapper {
             email = UserEmail.normalize(user.email)
             roles = user.roles.map { it.name }.sorted()
             avatar = user.avatar?.let(::toAvatarDocument)
+            enabled = user.enabled
+            createdAt = user.createdAt?.let(Date::from)
+            lastLoginAt = user.lastLoginAt?.let(Date::from)
         }
 
     fun toAvatarDocument(avatar: UserAvatar): MongoUserAvatarDocument =
@@ -42,6 +46,9 @@ object MongoUserMapper {
                     .map(UserRole::valueOf)
                     .toSet(),
             avatar = document.avatar?.let(::toAvatarDomain),
+            enabled = document.enabled ?: true,
+            createdAt = document.createdAt?.toInstant(),
+            lastLoginAt = document.lastLoginAt?.toInstant(),
         )
     }
 

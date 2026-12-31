@@ -264,7 +264,7 @@ class FeatureModulesUseCasesTest {
         access.grant(userId, "tasks", adminId)
         val savedSummary =
             access.saveFallbackSummary("tasks", userId, FallbackSummaryCommand(1, null, "neutral", mapOf("open" to 2)))
-        assertNull(savedSummary.badgeTone)
+        assertNull(savedSummary.summary.badgeTone)
         access.saveFallbackSummary("tasks", userId, FallbackSummaryCommand(1, 2, "neutral", mapOf("open" to 2)))
         assertEquals(setOf("tasks"), access.listPermissions(userId))
 

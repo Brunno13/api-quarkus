@@ -143,6 +143,14 @@ class TestAuthSessionRepository : AuthSessionRepository {
         }
         return count
     }
+
+    override fun countActiveByChannel(now: Instant): Map<AuthSessionChannel, Long> {
+        val active = sessions.values.filter { it.isActiveAt(now) }
+        return mapOf(
+            AuthSessionChannel.MOBILE to active.count { it.channel == AuthSessionChannel.MOBILE }.toLong(),
+            AuthSessionChannel.WEB to active.count { it.channel == AuthSessionChannel.WEB }.toLong(),
+        )
+    }
 }
 
 @Alternative

@@ -212,4 +212,22 @@ class MongoUserCredentialRepositoryIntegrationTest {
             collection.deleteOne(Filters.eq("_id", userId.toString()))
         }
     }
+
+    @Test
+    fun `upserts credentials and checks existence in batch without returning hashes`() {
+        val user1 = UUID.randomUUID()
+        val user2 = UUID.randomUUID()
+        val hash1 = passwordHasher.hash("test-upsert-password-1")
+        val hash2 = passwordHasher.hash("test-upsert-password-2")
+        val collection = mongoClient.getDatabase(databaseName).getCollection("user_credentials")
+
+        try {
+            repository.upsertPasswordHash(user1, hash1)
+            assertEquals(setOf(user1), repository.findExistingUserIds(setOf(user1, user2)))
+            repository.upsertPasswordHash(user1, hash2)
+            assertEquals(hash2, repository.findByUserId(user1)?.passwordHash)
+        } finally {
+            collection.deleteMany(Filters.`in`("_id", listOf(user1.toString(), user2.toString())))
+        }
+    }
 }

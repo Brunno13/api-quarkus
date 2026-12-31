@@ -48,7 +48,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
     }
 
     @Test
-    fun `applies V001 through V007 on empty database and is idempotent on rerun`() {
+    fun `applies V001 through V008 on empty database and is idempotent on rerun`() {
         withDisposableDatabase { db ->
             val runner = MongoSchemaMigrationRunner()
 
@@ -62,13 +62,14 @@ class MongoSchemaMigrationRunnerIntegrationTest {
                     "V005__feature_modules" to MigrationOutcome.APPLIED,
                     "V006__i18n_messages" to MigrationOutcome.APPLIED,
                     "V007__auth_sessions_channel" to MigrationOutcome.APPLIED,
+                    "V008__users_admin_indexes" to MigrationOutcome.APPLIED,
                 ),
                 first,
             )
 
             val second = runner.run(db)
             assertTrue(second.values.all { it == MigrationOutcome.ALREADY_APPLIED })
-            assertEquals(7L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(8L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -102,7 +103,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
                 pool.shutdownNow()
             }
 
-            assertEquals(7L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(8L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -197,7 +198,7 @@ class MongoSchemaMigrationRunnerIntegrationTest {
 
             val result = MongoSchemaMigrationRunner().run(db)
             assertTrue(result.values.all { it == MigrationOutcome.APPLIED })
-            assertEquals(7L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
+            assertEquals(8L, db.getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION).countDocuments())
             assertEquals(0L, db.getCollection(MongoSchemaMigrationLock.LOCK_COLLECTION).countDocuments())
         }
     }
@@ -217,6 +218,53 @@ class MongoSchemaMigrationRunnerIntegrationTest {
             assertFalse(error.reason.contains("super-secret-pass"))
             assertFalse(error.reason.contains("test-user"))
             assertFalse(error.reason.contains("mongodb://"))
+        }
+    }
+
+    @Test
+    fun `V008 accepts legacy and null admin fields and rejects invalid BSON types including arrays`() {
+        withDisposableDatabase { db ->
+            val runner = MongoSchemaMigrationRunner()
+            runner.run(db)
+            val users = db.getCollection("users")
+            users.insertOne(
+                Document("_id", UUID.randomUUID().toString())
+                    .append("name", "Legacy")
+                    .append("email", "legacy@example.test")
+                    .append("roles", listOf("USER")),
+            )
+            users.insertOne(
+                Document("_id", UUID.randomUUID().toString())
+                    .append("name", "NullMeta")
+                    .append("email", "nullmeta@example.test")
+                    .append("roles", listOf("USER"))
+                    .append("enabled", null)
+                    .append("createdAt", null)
+                    .append("lastLoginAt", null),
+            )
+            assertEquals(MigrationOutcome.ALREADY_APPLIED, runner.run(db)["V008__users_admin_indexes"])
+
+            val badId = UUID.randomUUID().toString()
+            users.insertOne(
+                Document("_id", badId)
+                    .append("name", "BadArray")
+                    .append("email", "badarray@example.test")
+                    .append("roles", listOf("USER"))
+                    .append("enabled", listOf(null)),
+            )
+            val arrayErr = assertThrows(SchemaMigrationException::class.java) { runner.run(db) }
+            assertEquals("V008__users_admin_indexes", arrayErr.migrationId)
+            users.deleteOne(Document("_id", badId))
+
+            users.insertOne(
+                Document("_id", UUID.randomUUID().toString())
+                    .append("name", "BadDate")
+                    .append("email", "baddate@example.test")
+                    .append("roles", listOf("USER"))
+                    .append("createdAt", "2026-01-01"),
+            )
+            val dateErr = assertThrows(SchemaMigrationException::class.java) { runner.run(db) }
+            assertEquals("V008__users_admin_indexes", dateErr.migrationId)
         }
     }
 }

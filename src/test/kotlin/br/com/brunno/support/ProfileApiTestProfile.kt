@@ -6,8 +6,14 @@ import br.com.brunno.features.users.domain.AvatarStorage
 import br.com.brunno.features.users.domain.AvatarStorageException
 import br.com.brunno.features.users.domain.StoredAvatar
 import br.com.brunno.features.users.domain.User
+import br.com.brunno.features.users.domain.UserAdminPage
+import br.com.brunno.features.users.domain.UserAdminQuery
+import br.com.brunno.features.users.domain.UserAdminRepository
 import br.com.brunno.features.users.domain.UserAvatar
+import br.com.brunno.features.users.domain.UserEmail
+import br.com.brunno.features.users.domain.UserEmailAlreadyExistsException
 import br.com.brunno.features.users.domain.UserProfileRepository
+import br.com.brunno.features.users.domain.UserRole
 import io.quarkus.test.junit.QuarkusTestProfile
 import jakarta.enterprise.context.ApplicationScoped
 import jakarta.enterprise.inject.Alternative
@@ -36,7 +42,9 @@ class ProfileApiTestProfile : QuarkusTestProfile {
 
 @Alternative
 @ApplicationScoped
-class TestProfileUserRepository : UserProfileRepository {
+class TestProfileUserRepository :
+    UserProfileRepository,
+    UserAdminRepository {
     companion object {
         val SELF_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000101")
         val OTHER_ID: UUID = UUID.fromString("00000000-0000-0000-0000-000000000102")
@@ -125,6 +133,76 @@ class TestProfileUserRepository : UserProfileRepository {
         users[id] = current.copy(avatar = avatar)
         return users[id]
     }
+
+    override fun findPage(query: UserAdminQuery): UserAdminPage {
+        val term = query.search?.trim()?.takeIf { it.isNotEmpty() }
+        val filtered =
+            users.values
+                .filter { user ->
+                    (
+                        term == null ||
+                            user.name.contains(term, ignoreCase = true) ||
+                            user.email.contains(term, ignoreCase = true)
+                    ) &&
+                        (query.role == null || query.role in user.roles) &&
+                        (query.enabled == null || user.enabled == query.enabled)
+                }.sortedWith(compareBy<User>({ it.email }, { it.id }))
+        val from = query.page.toLong() * query.size.toLong()
+        val pageItems =
+            if (from >= filtered.size.toLong()) {
+                emptyList()
+            } else {
+                filtered.subList(from.toInt(), minOf(filtered.size, from.toInt() + query.size))
+            }
+        return UserAdminPage(pageItems, filtered.size.toLong())
+    }
+
+    override fun findByIds(ids: Set<UUID>): Map<UUID, User> {
+        val found = mutableMapOf<UUID, User>()
+        for (id in ids) {
+            users[id]?.let { found[id] = it }
+        }
+        return found
+    }
+
+    override fun update(
+        id: UUID,
+        name: String,
+        email: String,
+        roles: Set<UserRole>,
+    ): User? {
+        val current = users[id] ?: return null
+        val normalized = UserEmail.normalize(email)
+        if (users.values.any { it.id != id && it.email == normalized }) {
+            throw UserEmailAlreadyExistsException()
+        }
+        val updated = current.copy(name = name, email = normalized, roles = roles)
+        users[id] = updated
+        return updated
+    }
+
+    override fun updateEnabled(
+        id: UUID,
+        enabled: Boolean,
+    ): User? {
+        val current = users[id] ?: return null
+        val updated = current.copy(enabled = enabled)
+        users[id] = updated
+        return updated
+    }
+
+    override fun recordLastLogin(
+        id: UUID,
+        at: Instant,
+    ) {
+        users.computeIfPresent(id) { _, current -> current.copy(lastLoginAt = at) }
+    }
+
+    override fun countAll(): Long = users.size.toLong()
+
+    override fun countActive(): Long = users.values.count { it.enabled }.toLong()
+
+    override fun countActiveAdmins(): Long = users.values.count { it.enabled && UserRole.ADMIN in it.roles }.toLong()
 }
 
 @Alternative

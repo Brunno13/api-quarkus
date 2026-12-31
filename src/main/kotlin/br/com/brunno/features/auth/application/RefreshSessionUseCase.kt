@@ -54,9 +54,10 @@ class RefreshSessionUseCase(
         val presentedHash = refreshTokenGenerator.hash(rawToken)
         val session = requireActiveSession(presentedHash, channelConfig.channel, channelConfig.maxRotations)
 
-        // Resolve the user before consuming the token: a deleted account must
-        // not burn the session rotation.
+        // Resolve the user before consuming the token: a deleted or disabled account
+        // must not burn the session rotation or receive fresh tokens.
         val user = users.findById(session.userId) ?: throw InvalidSessionException()
+        if (!user.enabled) throw InvalidSessionException()
         return rotateSession(
             session = session,
             presentedHash = presentedHash,

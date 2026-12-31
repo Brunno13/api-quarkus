@@ -3,9 +3,12 @@ package br.com.brunno.features.auth.application
 import br.com.brunno.features.auth.domain.AuthSession
 import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
+import br.com.brunno.features.users.application.UserLoginTracker
 import br.com.brunno.features.users.domain.User
 import io.quarkus.arc.profile.IfBuildProfile
 import jakarta.enterprise.context.ApplicationScoped
+import jakarta.enterprise.inject.Instance
+import jakarta.inject.Inject
 import java.time.Clock
 import java.time.Instant
 import java.util.UUID
@@ -13,14 +16,43 @@ import java.util.UUID
 /** Production-only orchestration: never replaces the dev/test mock login. */
 @ApplicationScoped
 @IfBuildProfile("prod")
-class LoginPersistedUserUseCase(
+class LoginPersistedUserUseCase internal constructor(
     private val authenticate: AuthenticatePersistedUserUseCase,
     private val tokenIssuer: TokenIssuer,
     private val sessions: AuthSessionRepository,
     private val refreshTokenGenerator: RefreshTokenGenerator,
     private val sessionPolicy: SessionPolicy,
     private val clock: Clock,
+    private val loginTracker: UserLoginTracker?,
 ) {
+    @Inject
+    constructor(
+        authenticate: AuthenticatePersistedUserUseCase,
+        tokenIssuer: TokenIssuer,
+        sessions: AuthSessionRepository,
+        refreshTokenGenerator: RefreshTokenGenerator,
+        sessionPolicy: SessionPolicy,
+        clock: Clock,
+        loginTrackerInstance: Instance<UserLoginTracker>,
+    ) : this(
+        authenticate = authenticate,
+        tokenIssuer = tokenIssuer,
+        sessions = sessions,
+        refreshTokenGenerator = refreshTokenGenerator,
+        sessionPolicy = sessionPolicy,
+        clock = clock,
+        loginTracker = if (loginTrackerInstance.isResolvable) loginTrackerInstance.get() else null,
+    )
+
+    constructor(
+        authenticate: AuthenticatePersistedUserUseCase,
+        tokenIssuer: TokenIssuer,
+        sessions: AuthSessionRepository,
+        refreshTokenGenerator: RefreshTokenGenerator,
+        sessionPolicy: SessionPolicy,
+        clock: Clock,
+    ) : this(authenticate, tokenIssuer, sessions, refreshTokenGenerator, sessionPolicy, clock, null)
+
     fun execute(
         email: String,
         rawPassword: String,
@@ -56,13 +88,19 @@ class LoginPersistedUserUseCase(
                     channel = channelConfig.channel,
                 ),
             )
-        // Never leave an orphaned active session if JWT signing or eviction fails.
+        // Never leave an orphaned active session if JWT signing, eviction or post-create re-check fails.
         return sessions.withCompensatingRevocation(session.id, clock::instant) {
-            val token = issueToken(user, session.id, channelConfig.accessTokenTtlSeconds)
-            channelConfig.maxActiveSessions?.let { limit ->
-                evictExcessSessions(user.id, channelConfig.channel, session.id, limit, clock.instant())
+            val latest = authenticate.findFreshUser(user.id)
+            if (latest == null || !latest.enabled || latest.roles != user.roles) {
+                throw InvalidCredentialsException()
             }
-            AuthenticatedSession(user, token, session, issuedRefreshToken)
+            val token = issueToken(latest, session.id, channelConfig.accessTokenTtlSeconds)
+            channelConfig.maxActiveSessions?.let { limit ->
+                evictExcessSessions(latest.id, channelConfig.channel, session.id, limit, clock.instant())
+            }
+            // Audit metadata update is best-effort and never blocks an already signed session.
+            runCatching { loginTracker?.recordLastLogin(latest.id, now) }
+            AuthenticatedSession(latest, token, session, issuedRefreshToken)
         }
     }
 

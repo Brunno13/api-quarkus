@@ -55,7 +55,7 @@ class GetSessionUseCase
                     ?.takeIf { it.isActiveAt(clock.instant()) }
                     ?: throw SessionNotFoundException()
 
-            val user = users.findById(userId) ?: throw SessionNotFoundException()
+            val user = users.findById(userId)?.takeIf { it.enabled } ?: throw SessionNotFoundException()
             val idleTimeoutSeconds =
                 when (session.channel) {
                     AuthSessionChannel.MOBILE -> sessionPolicy.idleTtlSeconds

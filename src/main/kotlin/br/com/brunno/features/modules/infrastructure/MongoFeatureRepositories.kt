@@ -45,6 +45,8 @@ class MongoFeatureGroupRepository(
 
     override fun findById(id: String): FeatureGroup? = collection.find(Filters.eq("_id", id)).first()?.let(::toDomain)
 
+    override fun countAll(): Long = collection.countDocuments()
+
     override fun save(group: FeatureGroup): FeatureGroup {
         val doc =
             Document("_id", group.id)
@@ -106,6 +108,13 @@ class MongoFeatureDefinitionRepository(
     override fun countByGroupId(groupId: String): Long =
         collection.countDocuments(
             Filters.eq("groupId", groupId),
+        )
+
+    override fun countAll(): Long = collection.countDocuments()
+
+    override fun countByEnabled(enabled: Boolean): Long =
+        collection.countDocuments(
+            if (enabled) Filters.ne("enabled", false) else Filters.eq("enabled", false),
         )
 
     override fun save(definition: FeatureDefinition): FeatureDefinition {
@@ -182,6 +191,32 @@ class MongoUserFeaturePermissionRepository(
             .map { it.getString("featureId") }
             .toSet()
 
+    override fun findByUser(userId: UUID): List<UserFeaturePermission> =
+        MongoFeatureCatalogSupport.safeMapDocuments(
+            collection.find(Filters.eq("userId", userId.toString())),
+            MongoFeatureCatalogSupport.PERMISSIONS_COLLECTION,
+            log,
+            ::toDomain,
+        )
+
+    override fun findByFeatureId(featureId: String): List<UserFeaturePermission> =
+        MongoFeatureCatalogSupport.safeMapDocuments(
+            collection.find(Filters.eq("featureId", featureId)),
+            MongoFeatureCatalogSupport.PERMISSIONS_COLLECTION,
+            log,
+            ::toDomain,
+        )
+
+    override fun countByFeatureId(featureId: String): Long {
+        val filter = Filters.eq("featureId", featureId)
+        return collection.countDocuments(filter)
+    }
+
+    override fun countGroupedByFeatureId(): Map<String, Long> {
+        val grouped = MongoFeatureCatalogSupport.countGroupedByFeatureId(collection)
+        return grouped
+    }
+
     override fun hasPermission(
         userId: UUID,
         featureId: String,
@@ -206,6 +241,18 @@ class MongoUserFeaturePermissionRepository(
 
     override fun deleteByFeatureId(featureId: String) {
         collection.deleteMany(Filters.eq("featureId", featureId))
+    }
+
+    private fun toDomain(doc: Document): UserFeaturePermission =
+        UserFeaturePermission(
+            userId = UUID.fromString(doc.getString("userId")),
+            featureId = doc.getString("featureId"),
+            grantedAt = MongoFeatureCatalogSupport.toInstant(doc, "grantedAt"),
+            grantedBy = UUID.fromString(doc.getString("grantedBy")),
+        )
+
+    private companion object {
+        val log: Logger = Logger.getLogger(MongoUserFeaturePermissionRepository::class.java)
     }
 }
 
@@ -240,6 +287,43 @@ class MongoFeatureSummaryRepository(
                 log,
                 ::toDomain,
             ).associateBy { it.featureId }
+
+    override fun findPageByFeatureId(
+        featureId: String,
+        page: Int,
+        size: Int,
+    ): Pair<List<StoredFeatureSummary>, Long> {
+        val filter = Filters.eq("featureId", featureId)
+        val total = collection.countDocuments(filter)
+        val skipLong = page.toLong() * size.toLong()
+        if (skipLong >= total || skipLong > Int.MAX_VALUE) {
+            return emptyList<StoredFeatureSummary>() to total
+        }
+        val items =
+            MongoFeatureCatalogSupport.safeMapDocuments(
+                collection
+                    .find(filter)
+                    .sort(
+                        com.mongodb.client.model.Sorts
+                            .descending("updatedAt", "userId"),
+                    ).skip(skipLong.toInt())
+                    .limit(size),
+                MongoFeatureCatalogSupport.SUMMARIES_COLLECTION,
+                log,
+                ::toDomain,
+            )
+        return items to total
+    }
+
+    override fun countByFeatureId(featureId: String): Long {
+        val filter = Filters.eq("featureId", featureId)
+        return collection.countDocuments(filter)
+    }
+
+    override fun countGroupedByFeatureId(): Map<String, Long> {
+        val grouped = MongoFeatureCatalogSupport.countGroupedByFeatureId(collection)
+        return grouped
+    }
 
     override fun save(summary: StoredFeatureSummary): StoredFeatureSummary {
         val docId = "${summary.userId}:${summary.featureId}"

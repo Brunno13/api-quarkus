@@ -151,7 +151,7 @@ class MongoAuthSessionRepository internal constructor(
                 Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, current),
                 Filters.gt(IDLE_EXPIRES_AT_FIELD, current),
             )
-        channel?.let { filters += channelFilter(it) }
+        channel?.let { filters += sessionChannelFilter(it) }
         return collection
             .find(Filters.and(filters))
             .sort(Sorts.descending(LAST_USED_AT_FIELD))
@@ -204,7 +204,7 @@ class MongoAuthSessionRepository internal constructor(
                 Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, Date.from(now)),
                 Filters.gt(IDLE_EXPIRES_AT_FIELD, Date.from(now)),
             )
-        expectedChannel?.let { conditions += channelFilter(it) }
+        expectedChannel?.let { conditions += sessionChannelFilter(it) }
         val updates =
             mutableListOf(
                 Updates.set(CURRENT_TOKEN_HASH_FIELD, newTokenHash),
@@ -222,21 +222,6 @@ class MongoAuthSessionRepository internal constructor(
             )
         return document?.let(MongoAuthSessionMapper::toDomain)
     }
-
-    private fun channelFilter(channel: AuthSessionChannel) =
-        when (channel) {
-            AuthSessionChannel.MOBILE -> {
-                Filters.or(
-                    Filters.eq(CHANNEL_FIELD, AuthSessionChannel.MOBILE.name),
-                    Filters.exists(CHANNEL_FIELD, false),
-                    Filters.eq(CHANNEL_FIELD, null),
-                )
-            }
-
-            AuthSessionChannel.WEB -> {
-                Filters.eq(CHANNEL_FIELD, AuthSessionChannel.WEB.name)
-            }
-        }
 
     override fun revokeIfActive(
         sessionId: UUID,
@@ -293,4 +278,37 @@ class MongoAuthSessionRepository internal constructor(
             )
         return result.modifiedCount
     }
+
+    override fun countActiveByChannel(now: Instant): Map<AuthSessionChannel, Long> {
+        val current = Date.from(now.sessionTime())
+        val activeBase =
+            listOf(
+                Filters.eq(STATUS_FIELD, AuthSessionStatus.ACTIVE.name),
+                Filters.gt(ABSOLUTE_EXPIRES_AT_FIELD, current),
+                Filters.gt(IDLE_EXPIRES_AT_FIELD, current),
+            )
+        val mobile =
+            collection.countDocuments(Filters.and(activeBase + sessionChannelFilter(AuthSessionChannel.MOBILE)))
+        val web =
+            collection.countDocuments(Filters.and(activeBase + sessionChannelFilter(AuthSessionChannel.WEB)))
+        return mapOf(
+            AuthSessionChannel.MOBILE to mobile,
+            AuthSessionChannel.WEB to web,
+        )
+    }
 }
+
+private fun sessionChannelFilter(channel: AuthSessionChannel) =
+    when (channel) {
+        AuthSessionChannel.MOBILE -> {
+            Filters.or(
+                Filters.eq(CHANNEL_FIELD, AuthSessionChannel.MOBILE.name),
+                Filters.exists(CHANNEL_FIELD, false),
+                Filters.eq(CHANNEL_FIELD, null),
+            )
+        }
+
+        AuthSessionChannel.WEB -> {
+            Filters.eq(CHANNEL_FIELD, AuthSessionChannel.WEB.name)
+        }
+    }

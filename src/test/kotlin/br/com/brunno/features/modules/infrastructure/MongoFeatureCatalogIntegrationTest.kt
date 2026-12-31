@@ -109,6 +109,46 @@ class MongoFeatureCatalogIntegrationTest {
             assertNull(summaryRepo.findByUserAndFeature(userId, "reports"))
         }
 
+    @Test
+    fun `supports grouped counts, feature permission listing and paginated summaries`() =
+        withDatabase { client, name ->
+            val groupRepo = MongoFeatureGroupRepository({ client }, name)
+            val featureRepo = MongoFeatureDefinitionRepository({ client }, name)
+            val permRepo = MongoUserFeaturePermissionRepository({ client }, name)
+            val summaryRepo = MongoFeatureSummaryRepository({ client }, name)
+            val u1 = UUID.randomUUID()
+            val u2 = UUID.randomUUID()
+            val adminId = UUID.randomUUID()
+
+            groupRepo.save(FeatureGroup("ops", "group.ops.title", order = 1, enabled = true))
+            featureRepo.save(
+                FeatureDefinition("f1", "ops", "f.1.t", "f.1.d", "tasks", 1, true, "1.0.0"),
+            )
+            featureRepo.save(
+                FeatureDefinition("f2", "ops", "f.2.t", "f.2.d", "chart", 2, false, "1.0.0"),
+            )
+            assertEquals(1L, groupRepo.countAll())
+            assertEquals(2L, featureRepo.countAll())
+            assertEquals(1L, featureRepo.countByEnabled(true))
+            assertEquals(1L, featureRepo.countByEnabled(false))
+
+            permRepo.grant(UserFeaturePermission(u1, "f1", now, adminId))
+            permRepo.grant(UserFeaturePermission(u2, "f1", now, adminId))
+            assertEquals(1, permRepo.findByUser(u1).size)
+            assertEquals(2, permRepo.findByFeatureId("f1").size)
+            assertEquals(2L, permRepo.countByFeatureId("f1"))
+            assertEquals(mapOf("f1" to 2L), permRepo.countGroupedByFeatureId())
+
+            summaryRepo.save(StoredFeatureSummary(u1, "f1", 1, 1, "primary", now, mapOf("k" to 1)))
+            summaryRepo.save(StoredFeatureSummary(u2, "f1", 1, 2, "success", now.plusSeconds(5), mapOf("k" to 2)))
+            assertEquals(2L, summaryRepo.countByFeatureId("f1"))
+            assertEquals(mapOf("f1" to 2L), summaryRepo.countGroupedByFeatureId())
+            val (page0, total) = summaryRepo.findPageByFeatureId("f1", page = 0, size = 1)
+            assertEquals(2L, total)
+            assertEquals(1, page0.size)
+            assertEquals(u2, page0.single().userId)
+        }
+
     private fun withDatabase(block: (com.mongodb.client.MongoClient, String) -> Unit) {
         val uri =
             System.getenv("MONGODB_URI")?.trim()?.takeIf { it.isNotEmpty() }
