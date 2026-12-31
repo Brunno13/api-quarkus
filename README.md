@@ -252,6 +252,27 @@ Translation mechanics are completely internal to `api-quarkus`: clients send the
 | `app.i18n.cache-refresh-enabled` | `APP_I18N_CACHE_REFRESH_ENABLED` | `true` (`prod`), `false` (`dev`/`test`) |
 | `app.i18n.cache-refresh-seconds` | `APP_I18N_CACHE_REFRESH_SECONDS` | `60` |
 
+#### Same-Origin Web SPA authentication channel (AQK-31)
+
+For browser-based client-side SPAs running same-origin behind a reverse proxy (for example `https://web.example.com/` forwarding `/api/*` with prefix stripping to `api-quarkus`), the API provides a separate, opt-in conservative **`WEB`** channel (**disabled by default**: `APP_AUTH_WEB_ENABLED=false`) while leaving `/auth/*` (`MOBILE`) untouched and keeping `quarkus.http.cors.access-control-allow-credentials=false`.
+
+- **Model A1 (HttpOnly refresh cookie + in-memory access JWT):** `POST /auth/web/login` (authenticates active `USER` and `ADMIN` accounts; `ADMIN` RBAC remains enforced on `/users*` and `/admin/*`) and `POST /auth/web/refresh` issue the opaque 256-bit refresh token **exclusively** in `Set-Cookie` (`__Secure-aqk_refresh`; `HttpOnly; SameSite=Strict; Secure`; host-only with no `Domain`; never in JSON) and return a short-lived RS256 access JWT (`expiresIn`, default `300 s`) plus `channel`, `idleTimeoutSeconds`, `idleExpiresAt`, and `sessionExpiresAt`.
+- **CSRF & channel isolation:** all `/auth/web/*` requests require an exact match in `APP_AUTH_WEB_ALLOWED_ORIGINS` (`Origin` header), `Sec-Fetch-Site: same-origin` (when sent by the browser), and `X-Client-Channel: web` (`403` otherwise, localized via `Accept-Language`, enforced before JSON parsing and validation). `MOBILE` and `WEB` sessions are strictly isolated across `/auth/refresh`, `/auth/web/refresh`, and `/auth/web/logout`. Logout (`204`) accepts a valid `WEB` Bearer token and/or the refresh cookie and always clears the cookie (`Max-Age=0`), as does any `401` on `/auth/web/refresh` or `/auth/web/logout` (when the in-memory access JWT is expired or absent, omit `Authorization` so cookie-only logout completes cleanly).
+- **Rate limits & conservative defaults:** `POST /auth/web/login` applies `@RateLimit(10/60 s)` plus the persisted MongoDB login limiter before BCrypt; `refresh` and `logout` apply `@RateLimit(20/60 s)`. Opening a new `WEB` session above `max-active-sessions` (default `3`) evicts the oldest `WEB` session without touching `MOBILE`. Persistence adds `channel` to `auth_sessions` (legacy documents without it map to `MOBILE`) via `V007__auth_sessions_channel` (`ix_auth_sessions_user_channel_status_last_used`). `GET /auth/sessions` includes `channel` and `GET /auth/session` includes `channel`, `idleTimeoutSeconds`, and `idleExpiresAt` additively.
+- **Reverse-proxy note:** browsers send `Origin` on same-origin `POST` requests. Behind a TLS-terminating proxy stripping `/api`, configure `APP_AUTH_WEB_COOKIE_PATH=/api/auth/web` and ensure Quarkus recognizes the public origin (via trusted proxy forwarding with `X-Forwarded-Proto: https` and preserved `Host`, or listing the exact origin in `QUARKUS_HTTP_CORS_ORIGINS` while keeping `access-control-allow-credentials=false`).
+
+| Property | Environment variable | Default / validation |
+| --- | --- | --- |
+| `app.auth.web.enabled` | `APP_AUTH_WEB_ENABLED` | `false` (`404` when disabled) |
+| `app.auth.web.allowed-origins` | `APP_AUTH_WEB_ALLOWED_ORIGINS` | Required exact origins when enabled (HTTPS mandatory in `prod`) |
+| `app.auth.web.cookie-secure` | `APP_AUTH_WEB_COOKIE_SECURE` | `true` (cannot be `false` in `prod`; switches cookie name to `aqk_refresh` only outside `prod`) |
+| `app.auth.web.cookie-path` | `APP_AUTH_WEB_COOKIE_PATH` | `/auth/web` (must end with `/auth/web`, e.g. `/api/auth/web`) |
+| `app.auth.web.access-token-ttl-seconds` | `APP_AUTH_WEB_ACCESS_TOKEN_TTL_SECONDS` | `300` (range `60–900`) |
+| `app.auth.web.session.idle-ttl-seconds` | `APP_AUTH_WEB_SESSION_IDLE_TTL_SECONDS` | `1800` (range `60–86400`) |
+| `app.auth.web.session.absolute-ttl-seconds` | `APP_AUTH_WEB_SESSION_ABSOLUTE_TTL_SECONDS` | `28800` (range `60–604800`, `idle <= absolute`) |
+| `app.auth.web.session.max-rotations` | `APP_AUTH_WEB_SESSION_MAX_ROTATIONS` | `500` (range `1–10000`) |
+| `app.auth.web.session.max-active-sessions` | `APP_AUTH_WEB_SESSION_MAX_ACTIVE_SESSIONS` | `3` (range `1–20`) |
+
 **Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with nine JUnit checks (`ARCH000`–`ARCH008`) covering `auth`, `users`, `modules`, `shared` (including `shared.i18n`), mandatory class-level `@RequiresFeature` gates on future business feature resources, and valid `@RateLimit` annotations.
 
 ---

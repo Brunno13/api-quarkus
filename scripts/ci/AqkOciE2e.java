@@ -161,6 +161,16 @@ final class AqkOciE2e extends AqkHttpE2e {
             phase = "origin-limit";
             login(user.email(), user.password(), 429);
             counters(db);
+            // AQK-31: web auth channel is disabled by default and returns 404 before body parsing.
+            var disabledWeb = http.send(
+                    java.net.http.HttpRequest.newBuilder(java.net.URI.create(BASE + "/auth/web/login"))
+                            .timeout(requestTimeout())
+                            .header("Content-Type", "text/plain")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString("not-json"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            check(disabledWeb.statusCode() == 404);
+            checkNoStore(disabledWeb);
             finishImage(false);
 
             startImage("SWITCH", service);
