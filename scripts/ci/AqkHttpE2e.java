@@ -158,7 +158,7 @@ class AqkHttpE2e {
         for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules", "V006__i18n_messages")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules", "V006__i18n_messages", "V007__auth_sessions_channel")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
@@ -192,6 +192,10 @@ class AqkHttpE2e {
         env.put("APP_AUTH_RATE_LIMIT_IDENTITY_MAX_ATTEMPTS", "2");
         env.put("APP_AUTH_RATE_LIMIT_IDENTITY_WINDOW_SECONDS", "300");
         env.put("APP_AUTH_SESSIONS_ENABLED", "true");
+        env.put("APP_AUTH_WEB_ENABLED", "true");
+        env.put("APP_AUTH_WEB_ALLOWED_ORIGINS", "https://web.example.invalid");
+        env.put("APP_AUTH_WEB_COOKIE_PATH", "/api/auth/web");
+        env.put("QUARKUS_HTTP_CORS_ORIGINS", "https://web.example.invalid");
         return process.start();
     }
 
@@ -382,7 +386,10 @@ class AqkHttpE2e {
 
         phase = "session-identity";
         var identity = json(request("/auth/session", null, jwt), 200);
-        check(identity.size() == 3 && fixedDeadline.equals(identity.required("expiresAt").textValue()));
+        check(identity.size() == 6 && fixedDeadline.equals(identity.required("expiresAt").textValue())
+                && "MOBILE".equals(identity.required("channel").textValue())
+                && identity.required("idleTimeoutSeconds").longValue() == 604800L
+                && initialIdle.toString().equals(identity.required("idleExpiresAt").textValue()));
         check(identity.path("user").equals(JSON.valueToTree(Map.of("id", sessionAccount.id(), "name", "USER",
                 "email", sessionAccount.email(), "roles", List.of("USER")))));
         String sessionId = identity.path("sessionId").textValue();
@@ -482,6 +489,9 @@ class AqkHttpE2e {
         String secondSid = json(request("/auth/session", null, secondJwt), 200).required("sessionId").textValue();
         var listBody = json(sendMethod("GET", "/auth/sessions", null, firstJwt), 200);
         check(listBody.required("sessions").size() == 2);
+        for (var entry : listBody.required("sessions")) {
+            check("MOBILE".equals(entry.required("channel").textValue()));
+        }
         errorBody(sendMethod("DELETE", "/auth/sessions?includeCurrent=invalid", null, firstJwt),
                 400, "Bad Request", "Invalid includeCurrent parameter");
         check(sendMethod("DELETE", "/auth/sessions/" + secondSid, null, firstJwt).statusCode() == 204);
@@ -719,6 +729,168 @@ class AqkHttpE2e {
         System.out.println(prefix + "_HTTP_APP_MODULES=PASS");
     }
 
+    HttpResponse<String> webRequest(String path, String body, String cookieValue, String bearer, String origin, String channel, String secFetchSite, String acceptLanguage) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(requestTimeout())
+                .header("Accept", "application/json");
+        if (origin != null) builder.header("Origin", origin);
+        if (channel != null) builder.header("X-Client-Channel", channel);
+        if (secFetchSite != null) builder.header("Sec-Fetch-Site", secFetchSite);
+        if (acceptLanguage != null) builder.header("Accept-Language", acceptLanguage);
+        if (cookieValue != null) builder.header("Cookie", "__Secure-aqk_refresh=" + cookieValue);
+        if (bearer != null) builder.header("Authorization", "Bearer " + bearer);
+        if (body != null) {
+            builder.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+        } else {
+            builder.POST(HttpRequest.BodyPublishers.noBody());
+        }
+        var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        check(response.headers().firstValue("Access-Control-Allow-Credentials").isEmpty());
+        return response;
+    }
+
+    void verifyWebJwt(Account account, KeyPair signer, String jwt) throws Exception {
+        String[] parts = jwt.split("\\.", -1);
+        check(parts.length == 3);
+        var decoder = Base64.getUrlDecoder();
+        var verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(signer.getPublic());
+        verifier.update((parts[0] + "." + parts[1]).getBytes(US_ASCII));
+        check(verifier.verify(decoder.decode(parts[2])));
+        var header = JSON.readTree(decoder.decode(parts[0]));
+        String kid = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(signer.getPublic().getEncoded()));
+        check("RS256".equals(header.path("alg").textValue()) && kid.equals(header.path("kid").textValue()));
+        var claims = JSON.readTree(decoder.decode(parts[1]));
+        long issued = claims.path("iat").longValue();
+        long now = Instant.now().getEpochSecond();
+        check(ISSUER.equals(claims.path("iss").textValue()) && single(claims.path("aud"), AUDIENCE)
+                && account.id().equals(claims.path("sub").textValue()) && account.email().equals(claims.path("upn").textValue())
+                && claims.path("groups").isArray() && single(claims.path("groups"), account.role())
+                && claims.path("sid").textValue().matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                && issued <= now && now - issued <= 30 && claims.path("exp").longValue() == issued + 300);
+        issuedTokens.add(jwt);
+    }
+
+    String extractWebCookie(HttpResponse<String> response) {
+        var cookies = response.headers().allValues("Set-Cookie");
+        check(cookies.size() == 1);
+        String header = cookies.getFirst();
+        check(header.startsWith("__Secure-aqk_refresh=")
+                && header.contains("Path=/api/auth/web")
+                && header.contains("HttpOnly")
+                && header.contains("SameSite=Strict")
+                && header.contains("Secure")
+                && !header.toLowerCase(java.util.Locale.ROOT).contains("domain="));
+        String value = header.substring("__Secure-aqk_refresh=".length(), header.indexOf(';'));
+        if (!value.isEmpty()) issuedRefreshTokens.add(value);
+        return value;
+    }
+
+    // AQK-31: Same-Origin Web SPA channel with HttpOnly refresh cookie, CSRF guard, isolation and eviction.
+    void webAuthLifecycle(String prefix, KeyPair signer, MongoDatabase db) throws Exception {
+        phase = "web-auth";
+        resetDisposableLimiter(db, prefix);
+        String origin = "https://web.example.invalid";
+        String loginBody = JSON.writeValueAsString(Map.of("email", sessionAccount.email(), "password", sessionAccount.password()));
+
+        // Missing anti-CSRF header and cross-site Sec-Fetch-Site must fail 403 localized before payload validation.
+        var csrfBlocked = webRequest("/auth/web/login", "{}", null, null, origin, null, "same-origin", "pt-BR");
+        checkNoStore(csrfBlocked);
+        check(csrfBlocked.headers().allValues("Set-Cookie").isEmpty());
+        check(json(csrfBlocked, 403).path("detail").asText().equals("Origem da requisição web não permitida"));
+
+        var crossSiteBlocked = webRequest("/auth/web/login", loginBody, null, null, origin, "web", "cross-site", "pt-BR");
+        checkNoStore(crossSiteBlocked);
+        check(crossSiteBlocked.headers().allValues("Set-Cookie").isEmpty());
+        check(json(crossSiteBlocked, 403).path("detail").asText().equals("Origem da requisição web não permitida"));
+
+        // ADMIN account can also authenticate on WEB channel (RBAC stays on /users* and /admin/*).
+        String adminLoginBody = JSON.writeValueAsString(Map.of("email", admin.email(), "password", admin.password()));
+        var adminWebResp = webRequest("/auth/web/login", adminLoginBody, null, null, origin, "web", "same-origin", "en");
+        checkNoStore(adminWebResp);
+        String adminWebCookie = extractWebCookie(adminWebResp);
+        var adminWebBody = json(adminWebResp, 200);
+        check(!adminWebBody.has("refreshToken") && "WEB".equals(adminWebBody.path("channel").asText()));
+        verifyWebJwt(admin, signer, adminWebBody.required("accessToken").textValue());
+        var adminWebLogout = webRequest("/auth/web/logout", null, adminWebCookie, null, origin, "web", "same-origin", "en");
+        checkNoStore(adminWebLogout);
+        check(adminWebLogout.statusCode() == 204 && extractWebCookie(adminWebLogout).isEmpty());
+
+        // Keep mobile session active to verify web eviction never touches MOBILE.
+        resetDisposableLimiter(db, prefix);
+        String mobileJwt = authenticate(sessionAccount, signer);
+        String mobileRefresh = issuedRefreshTokens.getLast();
+
+        // Open 4 WEB sessions (with identity quota temporarily cleared in disposable E2E DB).
+        String webJwt1 = null;
+        String webRefresh1 = null;
+        String webJwt4 = null;
+        String webRefresh4 = null;
+        for (int i = 1; i <= 4; i++) {
+            resetDisposableLimiter(db, prefix);
+            var resp = webRequest("/auth/web/login", loginBody, null, null, origin, "web", "same-origin", "en");
+            checkNoStore(resp);
+            String cookie = extractWebCookie(resp);
+            check(cookie.matches("[A-Za-z0-9_-]{43}"));
+            var body = json(resp, 200);
+            check(!body.has("refreshToken")
+                    && "WEB".equals(body.path("channel").asText())
+                    && body.path("expiresIn").longValue() == 300L
+                    && body.path("idleTimeoutSeconds").longValue() == 1800L
+                    && body.has("idleExpiresAt")
+                    && body.has("sessionExpiresAt"));
+            String jwt = body.required("accessToken").textValue();
+            verifyWebJwt(sessionAccount, signer, jwt);
+            if (i == 1) { webJwt1 = jwt; webRefresh1 = cookie; }
+            if (i == 4) { webJwt4 = jwt; webRefresh4 = cookie; }
+        }
+        // Oldest WEB session (1) evicted; MOBILE session remains active.
+        sessionRevoked(request("/auth/session", null, webJwt1));
+        check(request("/auth/session", null, mobileJwt).statusCode() == 200);
+        var activeSessions = json(sendMethod("GET", "/auth/sessions", null, webJwt4), 200).required("sessions");
+        int webCount = 0;
+        int mobileCount = 0;
+        for (var s : activeSessions) {
+            if ("WEB".equals(s.path("channel").asText())) webCount++;
+            if ("MOBILE".equals(s.path("channel").asText())) mobileCount++;
+        }
+        check(webCount == 3 && mobileCount == 1);
+
+        // Channel isolation: MOBILE refresh cookie rejected on /auth/web/refresh; WEB rejected on /auth/refresh.
+        var mobileOnWeb = webRequest("/auth/web/refresh", null, mobileRefresh, null, origin, "web", "same-origin", "en");
+        check(mobileOnWeb.statusCode() == 401 && extractWebCookie(mobileOnWeb).isEmpty());
+        errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", webRefresh4)), null),
+                401, "Unauthorized", "Invalid refresh token");
+        check(request("/auth/session", null, mobileJwt).statusCode() == 200);
+
+        // Evicted WEB refresh cookie rejected with cleared cookie.
+        var evictedRefresh = webRequest("/auth/web/refresh", null, webRefresh1, null, origin, "web", "same-origin", "en");
+        check(evictedRefresh.statusCode() == 401 && extractWebCookie(evictedRefresh).isEmpty());
+
+        // Valid WEB refresh rotates cookie and issues new short-lived JWT.
+        var rotatedResp = webRequest("/auth/web/refresh", null, webRefresh4, null, origin, "web", "same-origin", "en");
+        checkNoStore(rotatedResp);
+        String rotatedCookie = extractWebCookie(rotatedResp);
+        check(!rotatedCookie.equals(webRefresh4) && rotatedCookie.matches("[A-Za-z0-9_-]{43}"));
+        var rotatedBody = json(rotatedResp, 200);
+        check(!rotatedBody.has("refreshToken") && "WEB".equals(rotatedBody.path("channel").asText()));
+        String rotatedJwt = rotatedBody.required("accessToken").textValue();
+        verifyWebJwt(sessionAccount, signer, rotatedJwt);
+
+        // Cookie-only logout revokes WEB session and clears cookie.
+        var logoutResp = webRequest("/auth/web/logout", null, rotatedCookie, null, origin, "web", "same-origin", "en");
+        checkNoStore(logoutResp);
+        check(logoutResp.statusCode() == 204 && extractWebCookie(logoutResp).isEmpty());
+        sessionRevoked(request("/auth/session", null, rotatedJwt));
+        sessionRevoked(request("/auth/session", null, webJwt4));
+
+        // Clean up remaining mobile and evicted/active web sessions for this account.
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, mobileJwt).statusCode() == 204);
+        sessionRevoked(request("/auth/session", null, mobileJwt));
+        System.out.println(prefix + "_HTTP_WEB_AUTH=PASS");
+    }
+
     // AQK-29: global default HTTP rate limit active automatically in prod profile.
     void globalHttpRateLimit(String prefix) throws Exception {
         phase = "global-rate-limit";
@@ -822,7 +994,10 @@ class AqkHttpE2e {
         for (String forbidden : List.of(admin.password(), user.password(), sessionAccount.password(), wrong,
                 admin.email(), user.email(), sessionAccount.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
-                "Login processing failed", "Session processing failed", "Password change failed",
+                "__Secure-aqk_refresh=",
+                "Login processing failed", "Web login processing failed",
+                "Session processing failed", "Web session processing failed",
+                "Password change failed",
                 "Active session check failed", "Avatar rate-limit check failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
@@ -858,6 +1033,7 @@ class AqkHttpE2e {
                 check(db.getCollection("login_rate_limit_windows").countDocuments() >= 3);
                 phase = "sessions";
                 sessionLifecycle("AQK8", keys, db);
+                webAuthLifecycle("AQK8", keys, db);
                 appModulesLifecycle("AQK8", keys, db);
                 globalHttpRateLimit("AQK8");
                 check(api.isAlive());

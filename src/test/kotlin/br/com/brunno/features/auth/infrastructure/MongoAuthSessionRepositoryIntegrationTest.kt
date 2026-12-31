@@ -6,6 +6,7 @@ import br.com.brunno.features.auth.application.RefreshSessionUseCase
 import br.com.brunno.features.auth.application.SessionPolicy
 import br.com.brunno.features.auth.application.TokenIssuer
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.users.domain.User
 import br.com.brunno.features.users.domain.UserRepository
@@ -592,6 +593,117 @@ class MongoAuthSessionRepositoryIntegrationTest {
         } finally {
             sessions().deleteOne(Document("_id", corruptedId.toString()))
         }
+    }
+
+    @Test
+    fun `isolates active lookup by channel including legacy documents without channel`() {
+        val (legacyId, web) = seedLegacyAndWeb()
+
+        assertEquals(
+            listOf(legacyId),
+            repository
+                .findActiveByUserIdAndChannel(userId, AuthSessionChannel.MOBILE, now.plusSeconds(10))
+                .map { it.id },
+        )
+        assertEquals(
+            listOf(web.id),
+            repository
+                .findActiveByUserIdAndChannel(userId, AuthSessionChannel.WEB, now.plusSeconds(10))
+                .map { it.id },
+        )
+        assertEquals(AuthSessionChannel.MOBILE, repository.findStateById(legacyId)?.channel)
+        assertEquals(AuthSessionChannel.WEB, repository.findStateById(web.id)?.channel)
+    }
+
+    @Test
+    fun `isolates rotation by channel and enforces custom maxRotations`() {
+        val (legacyId, web) = seedLegacyAndWeb()
+
+        assertNull(
+            repository.rotateCurrentTokenHash(
+                legacyId,
+                hashA,
+                hashC,
+                now.plusSeconds(10),
+                now.plusSeconds(610),
+                expectedChannel = AuthSessionChannel.WEB,
+            ),
+        )
+        assertNull(
+            repository.rotateCurrentTokenHash(
+                web.id,
+                hashB,
+                hashC,
+                now.plusSeconds(10),
+                now.plusSeconds(610),
+                expectedChannel = AuthSessionChannel.MOBILE,
+            ),
+        )
+
+        val rotated =
+            checkNotNull(
+                repository.rotateCurrentTokenHash(
+                    web.id,
+                    hashB,
+                    hashC,
+                    now.plusSeconds(10),
+                    now.plusSeconds(610),
+                    expectedChannel = AuthSessionChannel.WEB,
+                    maxRotations = 2,
+                ),
+            )
+        assertEquals(AuthSessionChannel.WEB, rotated.channel)
+        val rotated2 =
+            checkNotNull(
+                repository.rotateCurrentTokenHash(
+                    web.id,
+                    hashC,
+                    "d".repeat(64),
+                    now.plusSeconds(11),
+                    now.plusSeconds(611),
+                    expectedChannel = AuthSessionChannel.WEB,
+                    maxRotations = 2,
+                ),
+            )
+        assertEquals(2, rotated2.usedTokenHashes.size)
+        assertNull(
+            repository.rotateCurrentTokenHash(
+                web.id,
+                "d".repeat(64),
+                "e".repeat(64),
+                now.plusSeconds(12),
+                now.plusSeconds(612),
+                expectedChannel = AuthSessionChannel.WEB,
+                maxRotations = 2,
+            ),
+        )
+    }
+
+    private fun seedLegacyAndWeb(): Pair<UUID, AuthSession> {
+        val legacyId = UUID.randomUUID()
+        sessions().insertOne(
+            Document("_id", legacyId.toString())
+                .append("userId", userId.toString())
+                .append("status", AuthSessionStatus.ACTIVE.name)
+                .append("currentTokenHash", hashA)
+                .append("usedTokenHashes", emptyList<String>())
+                .append("createdAt", Date.from(now))
+                .append("lastUsedAt", Date.from(now))
+                .append("absoluteExpiresAt", Date.from(now.plusSeconds(3600)))
+                .append("idleExpiresAt", Date.from(now.plusSeconds(600))),
+        )
+        val web =
+            repository.create(
+                AuthSession.open(
+                    userId = userId,
+                    currentTokenHash = hashB,
+                    now = now.plusSeconds(5),
+                    absoluteExpiresAt = now.plusSeconds(3600),
+                    idleExpiresAt = now.plusSeconds(600),
+                    channel = AuthSessionChannel.WEB,
+                ),
+            )
+        return legacyId to web
     }
 
     private fun newSession(

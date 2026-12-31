@@ -111,14 +111,13 @@ class RouteRateLimitOverrideFilter(
             }
         if (targets.isEmpty()) return null
 
+        val clientIp = HttpRateLimitFilterSupport.resolveClientIp(httpRequest)
         val userId = HttpRateLimitFilterSupport.resolveUserId(identity)
-        val callerKey = userId ?: HttpRateLimitFilterSupport.resolveClientIp(httpRequest)
-        val callerKind = if (userId != null) "user" else "ip"
-        return if (callerKey == null) {
+        return if (clientIp == null) {
             HttpRateLimitFilterSupport.internalErrorResponse()
         } else {
             targets.firstNotNullOfOrNull { (targetId, annotation) ->
-                evaluateTarget(targetId, annotation, callerKey, callerKind, method)
+                evaluateTarget(targetId, annotation, clientIp, userId, method)
             }
         }
     }
@@ -126,8 +125,8 @@ class RouteRateLimitOverrideFilter(
     private fun evaluateTarget(
         targetId: String,
         annotation: RateLimit,
-        callerKey: String,
-        callerKind: String,
+        clientIp: String,
+        userId: String?,
         method: String,
     ): Response? {
         val quota =
@@ -137,8 +136,12 @@ class RouteRateLimitOverrideFilter(
             HttpRateLimitFilterSupport.logInvalidOverride(method)
             HttpRateLimitFilterSupport.internalErrorResponse()
         } else {
-            val scope = "override:$callerKind:$targetId:${quota.maxRequests}:${quota.windowSeconds}"
-            HttpRateLimitFilterSupport.checkQuota(runtime.limiter, scope, callerKey, quota, method)
+            val ipScope = "override:ip:$targetId:${quota.maxRequests}:${quota.windowSeconds}"
+            HttpRateLimitFilterSupport.checkQuota(runtime.limiter, ipScope, clientIp, quota, method)
+                ?: userId?.let {
+                    val userScope = "override:user:$targetId:${quota.maxRequests}:${quota.windowSeconds}"
+                    HttpRateLimitFilterSupport.checkQuota(runtime.limiter, userScope, it, quota, method)
+                }
         }
     }
 }

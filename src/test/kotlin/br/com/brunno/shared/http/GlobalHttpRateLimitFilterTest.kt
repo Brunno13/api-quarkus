@@ -305,4 +305,17 @@ class GlobalHttpRateLimitFilterTest {
             .statusCode(500)
             .header("Cache-Control", equalTo("private, no-store"))
     }
+
+    @Test
+    fun `alternating anonymous and authenticated requests cannot bypass RateLimit IP cap`() {
+        val tokenA = tokenFor(userA)
+        given().get("/test-rate-limit/strict").then().statusCode(200)
+        given()
+            .auth()
+            .oauth2(tokenA)
+            .get("/test-rate-limit/strict")
+            .then()
+            .statusCode(429)
+            .body("code", equalTo("RATE_LIMIT_EXCEEDED"))
+    }
 }

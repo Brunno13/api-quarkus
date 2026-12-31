@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.infrastructure
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionState
 import br.com.brunno.features.auth.domain.AuthSessionStatus
@@ -140,6 +141,8 @@ class ActiveSessionIdentityAugmentorTest {
             listOf(
                 "POST" to "/auth/login",
                 "POST" to "/auth/refresh",
+                "POST" to "/auth/web/login",
+                "POST" to "/auth/web/refresh",
                 "GET" to "/status",
                 "GET" to "/q/health",
                 "GET" to "/q/health/ready",
@@ -152,6 +155,18 @@ class ActiveSessionIdentityAugmentorTest {
             assertSame(id, augmentor.validate(id))
             assertEquals(0, ctx.statusCode)
         }
+
+        val webLogoutCtx = recordingRoutingContext("POST", "/auth/web/logout")
+        val webLogoutId = jwtIdentity(userId.toString(), sessionId.toString(), webLogoutCtx.context)
+        assertSame(webLogoutId, augmentor.validate(webLogoutId))
+        assertEquals(0, webLogoutCtx.statusCode)
+
+        val getWebLoginCtx = recordingRoutingContext("GET", "/auth/web/login")
+        val getWebLoginId = jwtIdentity(userId.toString(), sessionId.toString(), getWebLoginCtx.context)
+        assertThrows(AuthenticationFailedException::class.java) {
+            ActiveSessionIdentityAugmentor(stateRepo { null }, clock).validate(getWebLoginId)
+        }
+        assertEquals(401, getWebLoginCtx.statusCode)
     }
 
     @Test
@@ -211,6 +226,8 @@ class ActiveSessionIdentityAugmentorTest {
                 idleExpiresAt: Instant,
                 userAgent: String?,
                 ipAddress: String?,
+                expectedChannel: AuthSessionChannel?,
+                maxRotations: Int,
             ): AuthSession? = error("unused")
 
             override fun revokeIfActive(

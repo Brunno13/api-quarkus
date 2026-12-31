@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.api.dto
 
 import br.com.brunno.features.auth.application.AuthenticatedSession
+import br.com.brunno.features.users.domain.User
 import org.eclipse.microprofile.openapi.annotations.media.Schema
 
 /** Separate from the dev/test mock DTO, whose user ID is a Long. */
@@ -42,16 +43,7 @@ data class PersistedLoginResponse(
                 refreshToken = session.refreshToken.token,
                 refreshTokenExpiresAt = session.session.refreshExpiresAt.toString(),
                 sessionExpiresAt = session.session.absoluteExpiresAt.toString(),
-                user =
-                    PersistedAuthenticatedUserResponse(
-                        id = session.user.id.toString(),
-                        name = session.user.name,
-                        email = session.user.email,
-                        roles =
-                            session.user.roles
-                                .map { it.name }
-                                .toSet(),
-                    ),
+                user = PersistedAuthenticatedUserResponse.from(session.user),
             )
     }
 }
@@ -63,4 +55,14 @@ data class PersistedAuthenticatedUserResponse(
     val roles: Set<String>,
 ) {
     override fun toString(): String = "PersistedAuthenticatedUserResponse([REDACTED])"
+
+    companion object {
+        fun from(user: User): PersistedAuthenticatedUserResponse =
+            PersistedAuthenticatedUserResponse(
+                id = user.id.toString(),
+                name = user.name,
+                email = user.email,
+                roles = user.roles.map { it.name }.toSet(),
+            )
+    }
 }

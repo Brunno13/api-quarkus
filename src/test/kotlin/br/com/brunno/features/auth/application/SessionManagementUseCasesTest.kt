@@ -1,6 +1,7 @@
 package br.com.brunno.features.auth.application
 
 import br.com.brunno.features.auth.domain.AuthSession
+import br.com.brunno.features.auth.domain.AuthSessionChannel
 import br.com.brunno.features.auth.domain.AuthSessionRepository
 import br.com.brunno.features.auth.domain.AuthSessionStatus
 import br.com.brunno.features.auth.infrastructure.MongoAuthSessionMapper
@@ -211,6 +212,8 @@ class SessionManagementUseCasesTest {
             idleExpiresAt: Instant,
             userAgent: String?,
             ipAddress: String?,
+            expectedChannel: AuthSessionChannel?,
+            maxRotations: Int,
         ): AuthSession? = null
 
         override fun revokeIfActive(

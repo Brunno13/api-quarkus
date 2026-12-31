@@ -20,6 +20,8 @@ data class SessionSummaryResponse(
     val lastUsedAt: String,
     @field:Schema(description = "Absolute session expiration timestamp in UTC milliseconds (ISO-8601)")
     val expiresAt: String,
+    @field:Schema(description = "Client channel bound to this session", enumeration = ["MOBILE", "WEB"])
+    val channel: String,
 ) {
     companion object {
         fun from(
@@ -34,6 +36,7 @@ data class SessionSummaryResponse(
                 createdAt = session.createdAt.toString(),
                 lastUsedAt = session.lastUsedAt.toString(),
                 expiresAt = session.absoluteExpiresAt.toString(),
+                channel = session.channel.name,
             )
     }
 }

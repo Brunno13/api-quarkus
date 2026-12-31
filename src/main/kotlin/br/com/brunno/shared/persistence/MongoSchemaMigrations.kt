@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in versioned MongoDB migrations (`V001`–`V006`) compatible with
+ * Built-in versioned MongoDB migrations (`V001`–`V007`) compatible with
  * `schema_migrations` and the offline `db/migrations/V00*.js` scripts.
  *
  * Every migration is idempotent: on an already-migrated database it verifies
@@ -29,6 +29,7 @@ object MongoSchemaMigrations {
     private const val V004_ID = "V004__auth_sessions_user_index"
     private const val V005_ID = "V005__feature_modules"
     private const val V006_ID = "V006__i18n_messages"
+    private const val V007_ID = "V007__auth_sessions_channel"
 
     private const val USERS_COLLECTION = "users"
     private const val USERS_EMAIL_INDEX = "ux_users_email"
@@ -38,6 +39,7 @@ object MongoSchemaMigrations {
     private const val SESSIONS_USED_INDEX = "ix_auth_sessions_used_token_hashes"
     private const val SESSIONS_TTL_INDEX = "ttl_auth_sessions_absolute_expires_at"
     private const val SESSIONS_USER_INDEX = "ix_auth_sessions_user_status_last_used"
+    private const val SESSIONS_CHANNEL_INDEX = "ix_auth_sessions_user_channel_status_last_used"
 
     private const val USER_STATUS_KEY_FIELDS = 3
     private const val MAX_USER_AGENT_CODE_POINTS = 256
@@ -54,6 +56,7 @@ object MongoSchemaMigrations {
             V004AuthSessionsUserIndex(),
             V005FeatureModules(),
             V006I18nMessages(),
+            V007AuthSessionsChannel(),
         )
 
     private class V001UsersEmailUnique : MongoSchemaMigration {
@@ -343,16 +346,8 @@ object MongoSchemaMigrations {
 
         override fun execute(database: MongoDatabase): MigrationOutcome {
             requirePrevious(database, id, V003_ID)
-            val alreadyApplied = isRecorded(database, id)
-            if (!collectionExists(database, SESSIONS_COLLECTION)) {
-                val msg =
-                    if (alreadyApplied) {
-                        "migration recorded but collection $SESSIONS_COLLECTION is missing"
-                    } else {
-                        "collection $SESSIONS_COLLECTION is missing"
-                    }
-                fail(id, msg)
-            }
+            val alreadyApplied =
+                requireExistingCollection(database, id, SESSIONS_COLLECTION)
 
             val sessions = database.getCollection(SESSIONS_COLLECTION)
             validateOptionalMetadata(sessions)
@@ -415,16 +410,10 @@ object MongoSchemaMigrations {
             field: String,
             maxCodePoints: Int,
         ): Document =
-            Document(field, Document("\$exists", true).append("\$ne", null))
-                .append(
-                    "\$expr",
-                    Document(
-                        "\$cond",
-                        Document("if", Document("\$eq", listOf(Document("\$type", "\$$field"), "string")))
-                            .append("then", Document("\$gt", listOf(Document("\$strLenCP", "\$$field"), maxCodePoints)))
-                            .append("else", true),
-                    ),
-                )
+            optionalStringCheck(
+                field = field,
+                invalidStringCondition = Document("\$gt", listOf(Document("\$strLenCP", "\$$field"), maxCodePoints)),
+            )
 
         private fun hasUserIndexKey(index: Document): Boolean {
             val key = index["key"] as? Document ?: return false
@@ -565,6 +554,50 @@ object MongoSchemaMigrations {
         }
     }
 
+    private class V007AuthSessionsChannel : MongoSchemaMigration {
+        override val id: String = V007_ID
+
+        override fun execute(database: MongoDatabase): MigrationOutcome {
+            requirePrevious(database, id, V006_ID)
+            val alreadyApplied = requireExistingCollection(database, id, SESSIONS_COLLECTION)
+            val sessions = database.getCollection(SESSIONS_COLLECTION)
+            validateChannelValues(sessions)
+            val key =
+                Document("userId", 1)
+                    .append("channel", 1)
+                    .append("status", 1)
+                    .append("lastUsedAt", -1)
+            val changed = ensureStandardIndex(id, sessions, SESSIONS_CHANNEL_INDEX, key, unique = false)
+            if (!alreadyApplied) {
+                recordApplied(database, id)
+            }
+            return if (alreadyApplied && !changed) {
+                MigrationOutcome.ALREADY_APPLIED
+            } else {
+                MigrationOutcome.APPLIED
+            }
+        }
+
+        private fun validateChannelValues(sessions: MongoCollection<Document>) {
+            val invalid =
+                sessions
+                    .find(
+                        optionalStringCheck(
+                            field = "channel",
+                            invalidStringCondition =
+                                Document(
+                                    "\$not",
+                                    listOf(Document("\$in", listOf("\$channel", listOf("MOBILE", "WEB")))),
+                                ),
+                        ),
+                    ).projection(Projections.include("_id"))
+                    .first()
+            if (invalid != null) {
+                fail(id, "$SESSIONS_COLLECTION contains invalid session channel")
+            }
+        }
+    }
+
     private fun ensureStandardIndex(
         migrationId: String,
         collection: MongoCollection<Document>,
@@ -669,6 +702,49 @@ object MongoSchemaMigrations {
 
 private val UUID_REGEX =
     Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+private fun requireExistingCollection(
+    database: MongoDatabase,
+    migrationId: String,
+    collectionName: String,
+): Boolean {
+    val alreadyApplied =
+        database
+            .getCollection(MongoSchemaMigrations.SCHEMA_MIGRATIONS_COLLECTION)
+            .find(Filters.eq("_id", migrationId))
+            .first() != null
+    if (database.listCollectionNames().none { it == collectionName }) {
+        val reason =
+            if (alreadyApplied) {
+                "migration recorded but collection $collectionName is missing"
+            } else {
+                "collection $collectionName is missing"
+            }
+        throw SchemaMigrationException(migrationId, reason)
+    }
+    return alreadyApplied
+}
+
+private fun optionalStringCheck(
+    field: String,
+    invalidStringCondition: Document,
+): Document =
+    Document(field, Document("\$exists", true))
+        .append(
+            "\$expr",
+            Document(
+                "\$and",
+                listOf(
+                    Document("\$ne", listOf(Document("\$type", "\$$field"), "null")),
+                    Document(
+                        "\$cond",
+                        Document("if", Document("\$eq", listOf(Document("\$type", "\$$field"), "string")))
+                            .append("then", invalidStringCondition)
+                            .append("else", true),
+                    ),
+                ),
+            ),
+        )
 
 private fun notType(
     field: String,

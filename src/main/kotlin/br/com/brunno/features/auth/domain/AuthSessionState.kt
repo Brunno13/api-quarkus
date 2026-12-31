@@ -13,6 +13,7 @@ data class AuthSessionState(
     val status: AuthSessionStatus,
     val absoluteExpiresAt: Instant,
     val idleExpiresAt: Instant,
+    val channel: AuthSessionChannel = AuthSessionChannel.MOBILE,
 ) {
     /** True while the session may authorize protected requests at [now]. */
     fun isActiveAt(now: Instant): Boolean =

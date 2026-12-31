@@ -17,6 +17,7 @@ class AuthenticatedSession(
 class CurrentSession(
     val user: User,
     val session: AuthSession,
+    val idleTimeoutSeconds: Long = SessionPolicy.DEFAULT_IDLE_TTL_SECONDS,
 ) {
     override fun toString(): String = "CurrentSession(user=[REDACTED], session=[REDACTED])"
 }
