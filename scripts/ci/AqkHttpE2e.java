@@ -745,7 +745,9 @@ class AqkHttpE2e {
             builder.POST(HttpRequest.BodyPublishers.noBody());
         }
         var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-        check(response.headers().firstValue("Access-Control-Allow-Credentials").isEmpty());
+        var allowCredentials = response.headers().allValues("Access-Control-Allow-Credentials");
+        // Quarkus CORSFilter emits "false" explicitly when Origin matches quarkus.http.cors.origins.
+        check(allowCredentials.isEmpty() || allowCredentials.equals(List.of("false")));
         return response;
     }
 
@@ -789,7 +791,7 @@ class AqkHttpE2e {
 
     // AQK-31: Same-Origin Web SPA channel with HttpOnly refresh cookie, CSRF guard, isolation and eviction.
     void webAuthLifecycle(String prefix, KeyPair signer, MongoDatabase db) throws Exception {
-        phase = "web-auth";
+        phase = "web-auth-csrf";
         resetDisposableLimiter(db, prefix);
         String origin = "https://web.example.invalid";
         String loginBody = JSON.writeValueAsString(Map.of("email", sessionAccount.email(), "password", sessionAccount.password()));
@@ -806,6 +808,7 @@ class AqkHttpE2e {
         check(json(crossSiteBlocked, 403).path("detail").asText().equals("Origem da requisição web não permitida"));
 
         // ADMIN account can also authenticate on WEB channel (RBAC stays on /users* and /admin/*).
+        phase = "web-auth-admin";
         String adminLoginBody = JSON.writeValueAsString(Map.of("email", admin.email(), "password", admin.password()));
         var adminWebResp = webRequest("/auth/web/login", adminLoginBody, null, null, origin, "web", "same-origin", "en");
         checkNoStore(adminWebResp);
@@ -818,6 +821,7 @@ class AqkHttpE2e {
         check(adminWebLogout.statusCode() == 204 && extractWebCookie(adminWebLogout).isEmpty());
 
         // Keep mobile session active to verify web eviction never touches MOBILE.
+        phase = "web-auth-eviction";
         resetDisposableLimiter(db, prefix);
         String mobileJwt = authenticate(sessionAccount, signer);
         String mobileRefresh = issuedRefreshTokens.getLast();
@@ -858,6 +862,7 @@ class AqkHttpE2e {
         check(webCount == 3 && mobileCount == 1);
 
         // Channel isolation: MOBILE refresh cookie rejected on /auth/web/refresh; WEB rejected on /auth/refresh.
+        phase = "web-auth-isolation";
         var mobileOnWeb = webRequest("/auth/web/refresh", null, mobileRefresh, null, origin, "web", "same-origin", "en");
         check(mobileOnWeb.statusCode() == 401 && extractWebCookie(mobileOnWeb).isEmpty());
         errorBody(request("/auth/refresh", JSON.writeValueAsString(Map.of("refreshToken", webRefresh4)), null),
@@ -869,6 +874,7 @@ class AqkHttpE2e {
         check(evictedRefresh.statusCode() == 401 && extractWebCookie(evictedRefresh).isEmpty());
 
         // Valid WEB refresh rotates cookie and issues new short-lived JWT.
+        phase = "web-auth-refresh";
         var rotatedResp = webRequest("/auth/web/refresh", null, webRefresh4, null, origin, "web", "same-origin", "en");
         checkNoStore(rotatedResp);
         String rotatedCookie = extractWebCookie(rotatedResp);
@@ -879,6 +885,7 @@ class AqkHttpE2e {
         verifyWebJwt(sessionAccount, signer, rotatedJwt);
 
         // Cookie-only logout revokes WEB session and clears cookie.
+        phase = "web-auth-logout";
         var logoutResp = webRequest("/auth/web/logout", null, rotatedCookie, null, origin, "web", "same-origin", "en");
         checkNoStore(logoutResp);
         check(logoutResp.statusCode() == 204 && extractWebCookie(logoutResp).isEmpty());
@@ -886,6 +893,7 @@ class AqkHttpE2e {
         sessionRevoked(request("/auth/session", null, webJwt4));
 
         // Clean up remaining mobile and evicted/active web sessions for this account.
+        phase = "web-auth-cleanup";
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, mobileJwt).statusCode() == 204);
         sessionRevoked(request("/auth/session", null, mobileJwt));
         System.out.println(prefix + "_HTTP_WEB_AUTH=PASS");
