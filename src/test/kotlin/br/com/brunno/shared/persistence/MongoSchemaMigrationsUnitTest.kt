@@ -34,7 +34,7 @@ import java.util.Date
 
 class MongoSchemaMigrationsUnitTest {
     @Test
-    fun `applies V001 through V006 on empty database and is idempotent on rerun`() {
+    fun `applies V001 through V007 on empty database and is idempotent on rerun`() {
         val fake = FakeMongoState()
         val runner = MongoSchemaMigrationRunner(lock = noOpLock())
 
@@ -45,6 +45,7 @@ class MongoSchemaMigrationsUnitTest {
         assertEquals(MigrationOutcome.APPLIED, first["V004__auth_sessions_user_index"])
         assertEquals(MigrationOutcome.APPLIED, first["V005__feature_modules"])
         assertEquals(MigrationOutcome.APPLIED, first["V006__i18n_messages"])
+        assertEquals(MigrationOutcome.APPLIED, first["V007__auth_sessions_channel"])
 
         val second = runner.run(fake.database)
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V001__users_email_unique"])
@@ -53,6 +54,7 @@ class MongoSchemaMigrationsUnitTest {
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V004__auth_sessions_user_index"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V005__feature_modules"])
         assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V006__i18n_messages"])
+        assertEquals(MigrationOutcome.ALREADY_APPLIED, second["V007__auth_sessions_channel"])
     }
 
     @Test
@@ -320,7 +322,7 @@ class MongoSchemaMigrationsUnitTest {
 
         MongoSchemaMigrationStartup(provider, "api_quarkus", autoApply = true).runOnStartup()
         assertTrue(clientAccessed)
-        assertEquals(6, fake.recorded.size)
+        assertEquals(7, fake.recorded.size)
     }
 
     @Test
@@ -364,6 +366,48 @@ class MongoSchemaMigrationsUnitTest {
             }
         assertThrows(SchemaMigrationException::class.java) {
             MongoSchemaMigrations.all()[5].execute(conflicting.database)
+        }
+    }
+
+    @Test
+    fun `V007 rejects missing V006, missing collection, invalid channel and conflicting index`() {
+        val noV006 = FakeMongoState()
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[6].execute(noV006.database)
+        }
+
+        val missingCollection = FakeMongoState().apply { recorded += "V006__i18n_messages" }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[6].execute(missingCollection.database)
+        }
+
+        val badChannel =
+            FakeMongoState().apply {
+                recorded += "V006__i18n_messages"
+                collections += "auth_sessions"
+                invalidFindHits["auth_sessions"] = Document("_id", "bad")
+            }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[6].execute(badChannel.database)
+        }
+
+        val conflicting =
+            FakeMongoState().apply {
+                recorded += "V006__i18n_messages"
+                collections += "auth_sessions"
+                indexes.getOrPut("auth_sessions") { mutableListOf() }.add(
+                    Document("name", "ix_auth_sessions_user_channel_status_last_used")
+                        .append(
+                            "key",
+                            Document("userId", 1)
+                                .append("channel", 1)
+                                .append("status", 1)
+                                .append("lastUsedAt", -1),
+                        ).append("unique", true),
+                )
+            }
+        assertThrows(SchemaMigrationException::class.java) {
+            MongoSchemaMigrations.all()[6].execute(conflicting.database)
         }
     }
 
