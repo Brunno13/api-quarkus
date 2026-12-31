@@ -224,47 +224,52 @@ class MongoSchemaMigrationRunnerIntegrationTest {
     @Test
     fun `V008 accepts legacy and null admin fields and rejects invalid BSON types including arrays`() {
         withDisposableDatabase { db ->
-            val runner = MongoSchemaMigrationRunner()
-            runner.run(db)
-            val users = db.getCollection("users")
-            users.insertOne(
-                Document("_id", UUID.randomUUID().toString())
-                    .append("name", "Legacy")
-                    .append("email", "legacy@example.test")
-                    .append("roles", listOf("USER")),
-            )
-            users.insertOne(
-                Document("_id", UUID.randomUUID().toString())
-                    .append("name", "NullMeta")
-                    .append("email", "nullmeta@example.test")
+            fun baseUser(
+                id: String,
+                email: String,
+            ): Document =
+                Document("_id", id)
+                    .append("name", "User")
+                    .append("email", email)
                     .append("roles", listOf("USER"))
+
+            // Apply V001..V007 first so V008 validates pre-existing malformed documents before indexing.
+            MongoSchemaMigrationRunner(migrations = MongoSchemaMigrations.all().dropLast(1)).run(db)
+            val runner = MongoSchemaMigrationRunner()
+            val users = db.getCollection("users")
+
+            val badArrayId = UUID.randomUUID().toString()
+            users.insertOne(baseUser(badArrayId, "badarray@example.test").append("enabled", listOf(null)))
+            assertEquals(
+                "V008__users_admin_indexes",
+                assertThrows(SchemaMigrationException::class.java) { runner.run(db) }.migrationId,
+            )
+            users.deleteOne(Document("_id", badArrayId))
+
+            users.insertOne(baseUser(UUID.randomUUID().toString(), "legacy@example.test"))
+            users.insertOne(
+                baseUser(UUID.randomUUID().toString(), "nullmeta@example.test")
                     .append("enabled", null)
                     .append("createdAt", null)
                     .append("lastLoginAt", null),
             )
+            assertEquals(MigrationOutcome.APPLIED, runner.run(db)["V008__users_admin_indexes"])
             assertEquals(MigrationOutcome.ALREADY_APPLIED, runner.run(db)["V008__users_admin_indexes"])
 
-            val badId = UUID.randomUUID().toString()
-            users.insertOne(
-                Document("_id", badId)
-                    .append("name", "BadArray")
-                    .append("email", "badarray@example.test")
-                    .append("roles", listOf("USER"))
-                    .append("enabled", listOf(null)),
+            val badEnabledId = UUID.randomUUID().toString()
+            users.insertOne(baseUser(badEnabledId, "badenabled@example.test").append("enabled", "true"))
+            assertEquals(
+                "V008__users_admin_indexes",
+                assertThrows(SchemaMigrationException::class.java) { runner.run(db) }.migrationId,
             )
-            val arrayErr = assertThrows(SchemaMigrationException::class.java) { runner.run(db) }
-            assertEquals("V008__users_admin_indexes", arrayErr.migrationId)
-            users.deleteOne(Document("_id", badId))
+            users.deleteOne(Document("_id", badEnabledId))
 
-            users.insertOne(
-                Document("_id", UUID.randomUUID().toString())
-                    .append("name", "BadDate")
-                    .append("email", "baddate@example.test")
-                    .append("roles", listOf("USER"))
-                    .append("createdAt", "2026-01-01"),
+            val badDateId = UUID.randomUUID().toString()
+            users.insertOne(baseUser(badDateId, "baddate@example.test").append("createdAt", listOf(null)))
+            assertEquals(
+                "V008__users_admin_indexes",
+                assertThrows(SchemaMigrationException::class.java) { runner.run(db) }.migrationId,
             )
-            val dateErr = assertThrows(SchemaMigrationException::class.java) { runner.run(db) }
-            assertEquals("V008__users_admin_indexes", dateErr.migrationId)
         }
     }
 }
