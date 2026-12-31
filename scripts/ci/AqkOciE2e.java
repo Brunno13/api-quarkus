@@ -131,8 +131,7 @@ final class AqkOciE2e extends AqkHttpE2e {
     private void access(String token, int code) throws Exception {
         var response = request("/users/" + user.id(), null, token);
         if (code == 200) {
-            check(json(response, code).equals(JSON.valueToTree(Map.of("id", user.id(), "name", user.role(),
-                    "email", user.email()))));
+            verifySeededUserResponse(json(response, code), user);
         } else {
             check(response.statusCode() == 401 && response.body().isBlank()
                     && response.headers().firstValue("WWW-Authenticate").orElse("").startsWith("Bearer"));

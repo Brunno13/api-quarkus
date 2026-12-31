@@ -273,6 +273,27 @@ For browser-based client-side SPAs running same-origin behind a reverse proxy (f
 | `app.auth.web.session.max-rotations` | `APP_AUTH_WEB_SESSION_MAX_ROTATIONS` | `500` (range `1–10000`) |
 | `app.auth.web.session.max-active-sessions` | `APP_AUTH_WEB_SESSION_MAX_ACTIVE_SESSIONS` | `3` (range `1–20`) |
 
+#### Web Admin Panel management API (AQK-32)
+
+Administrative endpoints supporting the Web Admin Panel remain protected by `@RolesAllowed("ADMIN")`, AQK-26 active-session enforcement (`401 SESSION_REVOKED`), AQK-29 global rate limiting, and `Cache-Control: private, no-store` / `Pragma: no-cache` headers. List endpoints that grow with usage return the standard pagination envelope `{items, page, size, totalItems, totalPages}` (`page >= 0`, `size` in `1–100`; `400` otherwise).
+
+- **Users & credentials (`V008__users_admin_indexes`):**
+  - `GET /users` (`?page=0&size=20&q=&role=&enabled=`): paginated list with safe literal search (regex metacharacters escaped).
+  - `GET /users/{id}`, `POST /users`, `PUT /users/{id}`, `PUT /users/{id}/status`: return enriched `UserResponse` (`id`, `name`, `email`, `roles`, `enabled`, `hasCredentials`, `createdAt`, `lastLoginAt`).
+  - `POST /users` accepts optional `roles` (default `["USER"]`) and optional `initialPassword` (validated strictly before user persistence; `15+` Unicode code points, max `72` UTF-8 bytes; never logged or returned).
+  - `PUT /users/{id}` (`name`, `email`, `roles`) forbids removing your own `ADMIN` role or removing `ADMIN` from the last active `ADMIN` (`409`).
+  - `PUT /users/{id}/status` (`{"enabled": true|false}`) blocks login/refresh and revokes all active sessions immediately when disabling; forbids disabling yourself or the last active `ADMIN` (`409`).
+  - `PUT /users/{id}/password` sets or resets a strong password and immediately revokes all active sessions (`204`); `PUT /users/{id}/credentials` remains available for initial provisioning.
+  - Successful logins (`/auth/login` and `/auth/web/login`) record `lastLoginAt`.
+- **Admin session management:** `GET /admin/users/{userId}/sessions`, `DELETE /admin/users/{userId}/sessions/{sessionId}` (`204` idempotent, `404` unknown/wrong owner), and `DELETE /admin/users/{userId}/sessions` (`204`, `404` unknown user), emitting audit logs with `actorId`.
+- **Modules & i18n enrichment:**
+  - `FeatureGroupResponse` adds `featureCount` and translated `title`/`description` previews alongside `titleKey`/`descriptionKey`.
+  - `FeatureDefinitionResponse` adds `restrictedUsersCount`, `summariesCount`, and translated `title`/`description`/`homeActionLabel` previews alongside keys.
+  - `GET /admin/users/{userId}/features` keeps `featureIds` and adds `permissions` (`featureId`, `grantedAt`, `grantedBy`, `grantedByName`).
+  - `GET /admin/features/{featureId}/users` (`?page=0&size=20&q=`) and `GET /admin/features/{featureId}/summaries` (`?page=0&size=20`) are paginated and enriched with `userName`/`userEmail`; `GET /admin/features/{featureId}/summaries/{userId}` includes `userName`/`userEmail`.
+  - `GET /admin/i18n` (`?page=0&size=50&prefix=&system=&q=`) is paginated and includes `updatedByName` and `usageCount`; `GET`/`PUT /admin/i18n/{key}` also include `usedBy` (`type: FEATURE_GROUP | FEATURE`, `id`, `field`).
+- **System overview:** `GET /admin/system/overview` returns non-sensitive operational flags, `webSessionPolicy`, account/active-admin counts, catalog totals, `i18nKeys`, and `activeSessions` (`total`, `mobile`, `web`) with no secrets, URIs, or fixed client icon catalogs.
+
 **Architecture enforcement is active:** `src/test/kotlin/br/com/brunno/architecture/ArchitectureRulesTest.kt` uses **ArchUnit 1.5.1** with nine JUnit checks (`ARCH000`–`ARCH008`) covering `auth`, `users`, `modules`, `shared` (including `shared.i18n`), mandatory class-level `@RequiresFeature` gates on future business feature resources, and valid `@RateLimit` annotations.
 
 ---

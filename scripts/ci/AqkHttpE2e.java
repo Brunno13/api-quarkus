@@ -52,6 +52,7 @@ class AqkHttpE2e {
     final List<String> issuedTokens = new java.util.ArrayList<>();
     final List<String> issuedRefreshTokens = new java.util.ArrayList<>();
     final List<String> temporaryPasswords = new java.util.ArrayList<>();
+    final List<String> temporaryEmails = new java.util.ArrayList<>();
 
     AqkHttpE2e() throws Exception {
         var rsa = KeyPairGenerator.getInstance("RSA");
@@ -59,13 +60,17 @@ class AqkHttpE2e {
         keys = rsa.generateKeyPair();
     }
 
-    record Account(String role, String id, String email, String password) {
+    record Account(String role, String name, String id, String email, String password) {
         Account(String role) {
-            this(role, UUID.randomUUID().toString(), UUID.randomUUID() + "@example.invalid", randomValue());
+            this(role, role, UUID.randomUUID().toString(), UUID.randomUUID() + "@example.invalid", randomValue());
+        }
+
+        Account(String role, String id, String email, String password) {
+            this(role, role, id, email, password);
         }
 
         void insert(MongoDatabase db) {
-            db.getCollection("users").insertOne(new Document("_id", id).append("name", role)
+            db.getCollection("users").insertOne(new Document("_id", id).append("name", name)
                     .append("email", email).append("roles", List.of(role)));
             db.getCollection("user_credentials").insertOne(new Document("_id", id)
                     .append("passwordHash", BcryptUtil.bcryptHash(password, 12)));
@@ -158,7 +163,7 @@ class AqkHttpE2e {
         for (String table : List.of("users", "user_credentials", "login_rate_limit_windows", "admin_bootstrap", "auth_sessions")) {
             check(db.getCollection(table).countDocuments() == 0);
         }
-        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules", "V006__i18n_messages", "V007__auth_sessions_channel")) {
+        for (String migration : List.of("V001__users_email_unique", "V002__user_credentials", "V003__auth_sessions", "V004__auth_sessions_user_index", "V005__feature_modules", "V006__i18n_messages", "V007__auth_sessions_channel", "V008__users_admin_indexes")) {
             check(db.getCollection("schema_migrations").countDocuments(new Document("_id", migration)) == 1);
         }
         admin.insert(db);
@@ -196,6 +201,10 @@ class AqkHttpE2e {
         env.put("APP_AUTH_WEB_ALLOWED_ORIGINS", "https://web.example.invalid");
         env.put("APP_AUTH_WEB_COOKIE_PATH", "/api/auth/web");
         env.put("QUARKUS_HTTP_CORS_ORIGINS", "https://web.example.invalid");
+        // Raise only write buckets so multi-phase E2E setup stays under 60s write quotas;
+        // read:ip keeps the production default (300/60s) verified by globalHttpRateLimit().
+        env.put("APP_HTTP_RATE_LIMIT_WRITE_USER_MAX_REQUESTS", "120");
+        env.put("APP_HTTP_RATE_LIMIT_WRITE_IP_MAX_REQUESTS", "250");
         return process.start();
     }
 
@@ -706,6 +715,53 @@ class AqkHttpE2e {
         var disabled = sendMethod("GET", "/app/home/reports", null, userJwt);
         check(json(disabled, 403).path("code").asText().equals("FEATURE_DISABLED"));
 
+        // AQK-32: verify GET /admin/feature-groups, /admin/features, /admin/users/{id}/features,
+        // /admin/features/{id}/users, /admin/features/{id}/summaries, /admin/i18n pagination & usedBy.
+        var groupsResp = HttpRequest.newBuilder(URI.create(BASE + "/admin/feature-groups")).timeout(requestTimeout())
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR")
+                .header("Authorization", "Bearer " + adminJwt)
+                .GET().build();
+        var groupsJson = json(http.send(groupsResp, HttpResponse.BodyHandlers.ofString()), 200);
+        check(groupsJson.size() == 1
+                && groupsJson.get(0).path("featureCount").longValue() == 2L
+                && "Rotina diária".equals(groupsJson.get(0).path("title").asText()));
+        var featuresJson = json(sendMethod("GET", "/admin/features", null, adminJwt), 200);
+        check(featuresJson.size() == 2);
+        for (var f : featuresJson) {
+            if ("reports".equals(f.path("id").asText())) {
+                check(f.path("restrictedUsersCount").longValue() == 1L && f.path("summariesCount").longValue() == 0L);
+            } else if ("tasks".equals(f.path("id").asText())) {
+                check(f.path("restrictedUsersCount").longValue() == 0L && f.path("summariesCount").longValue() == 1L);
+            }
+        }
+        var userPerms = json(sendMethod("GET", "/admin/users/" + user.id() + "/features", null, adminJwt), 200);
+        check(userPerms.path("featureIds").size() == 1
+                && userPerms.path("permissions").size() == 1
+                && admin.id().equals(userPerms.path("permissions").get(0).path("grantedBy").asText())
+                && "ADMIN".equals(userPerms.path("permissions").get(0).path("grantedByName").asText()));
+        var featureUsers = json(sendMethod("GET", "/admin/features/reports/users?page=0&size=20", null, adminJwt), 200);
+        check(featureUsers.path("totalItems").longValue() == 1L
+                && featureUsers.path("items").size() == 1
+                && user.id().equals(featureUsers.path("items").get(0).path("userId").asText())
+                && user.email().equals(featureUsers.path("items").get(0).path("userEmail").asText()));
+        var featureSummaries = json(sendMethod("GET", "/admin/features/tasks/summaries?page=0&size=20", null, adminJwt), 200);
+        check(featureSummaries.path("totalItems").longValue() == 1L
+                && user.id().equals(featureSummaries.path("items").get(0).path("userId").asText())
+                && "USER".equals(featureSummaries.path("items").get(0).path("userName").asText()));
+        var singleSummaryAdmin = json(sendMethod("GET", "/admin/features/tasks/summaries/" + user.id(), null, adminJwt), 200);
+        check(user.email().equals(singleSummaryAdmin.path("userEmail").asText()));
+        var i18nPage = json(sendMethod("GET", "/admin/i18n?page=0&size=50&prefix=group.daily", null, adminJwt), 200);
+        check(i18nPage.path("page").intValue() == 0
+                && i18nPage.path("size").intValue() == 50
+                && i18nPage.path("totalItems").longValue() == 2L
+                && i18nPage.path("totalPages").intValue() == 1);
+        var i18nDetail = json(sendMethod("GET", "/admin/i18n/group.daily.title", null, adminJwt), 200);
+        check(i18nDetail.path("usageCount").intValue() == 1
+                && "ADMIN".equals(i18nDetail.path("updatedByName").asText())
+                && i18nDetail.path("usedBy").size() == 1
+                && "FEATURE_GROUP".equals(i18nDetail.path("usedBy").get(0).path("type").asText()));
+
         check(sendMethod("DELETE", "/admin/i18n/group.daily.title", null, adminJwt).statusCode() == 409);
         check(sendMethod("DELETE", "/admin/users/" + user.id() + "/features/reports", null, adminJwt).statusCode() == 204);
         check(sendMethod("DELETE", "/admin/features/reports", null, adminJwt).statusCode() == 204);
@@ -727,6 +783,139 @@ class AqkHttpE2e {
                 && "A sessão não está mais ativa".equals(revokedBody.path("detail").asText()));
         check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, adminJwt).statusCode() == 204);
         System.out.println(prefix + "_HTTP_APP_MODULES=PASS");
+    }
+
+    // AQK-32: Admin web API endpoints (users CRUD/pagination/safety guards, third-party sessions, system overview).
+    void adminWebApiLifecycle(String prefix, KeyPair signer, MongoDatabase db) throws Exception {
+        phase = "admin-web-api";
+        resetDisposableLimiter(db, prefix);
+        String adminJwt = authenticate(admin, signer);
+        String userJwt = authenticate(user, signer);
+
+        // RBAC and invalid pagination checks.
+        check(sendMethod("GET", "/users", null, userJwt).statusCode() == 403);
+        check(sendMethod("GET", "/admin/system/overview", null, userJwt).statusCode() == 403);
+        check(sendMethod("GET", "/admin/users/" + user.id() + "/sessions", null, userJwt).statusCode() == 403);
+        check(sendMethod("GET", "/users?page=0&size=101", null, adminJwt).statusCode() == 400);
+        check(sendMethod("GET", "/users?page=-1&size=20", null, adminJwt).statusCode() == 400);
+
+        // Paginated listing + safe literal regex search (no regex injection / ReDoS).
+        var pageResp = sendMethod("GET", "/users?page=0&size=20", null, adminJwt);
+        checkPrivateNoStore(pageResp);
+        var usersPage = json(pageResp, 200);
+        check(usersPage.path("totalItems").longValue() == 3L
+                && usersPage.path("items").size() == 3
+                && usersPage.path("totalPages").intValue() == 1);
+        var literalSearch = json(sendMethod("GET", "/users?q=.*%2B%3F", null, adminJwt), 200);
+        check(literalSearch.path("totalItems").longValue() == 0L);
+
+        // 1-step POST /users: weak password rejects before persisting.
+        String weakEmail = UUID.randomUUID() + "@example.invalid";
+        temporaryEmails.add(weakEmail);
+        var weakCreate = sendMethod("POST", "/users", JSON.writeValueAsString(Map.of(
+                "name", "Weak User", "email", weakEmail, "roles", List.of("USER"), "initialPassword", "short")), adminJwt);
+        check(weakCreate.statusCode() == 400);
+        check(db.getCollection("users").countDocuments(new Document("email", weakEmail)) == 0L);
+
+        // 1-step POST /users: valid roles + strong initialPassword.
+        String managedEmail = UUID.randomUUID() + "@example.invalid";
+        String initialPwd = "Managed-User-Init-" + UUID.randomUUID();
+        String resetPwd = "Managed-User-Reset-" + UUID.randomUUID();
+        temporaryEmails.add(managedEmail);
+        temporaryPasswords.add(initialPwd);
+        temporaryPasswords.add(resetPwd);
+        var createdResp = sendMethod("POST", "/users", JSON.writeValueAsString(Map.of(
+                "name", "Managed User", "email", managedEmail, "roles", List.of("USER"), "initialPassword", initialPwd)), adminJwt);
+        var created = json(createdResp, 201);
+        String managedId = created.required("id").textValue();
+        check(created.path("hasCredentials").asBoolean()
+                && created.path("enabled").asBoolean()
+                && !created.path("createdAt").isNull()
+                && created.path("lastLoginAt").isNull()
+                && !createdResp.body().contains(initialPwd));
+
+        // Update user profile & roles; self-demotion and self-disable rejected with 409.
+        var updated = json(sendMethod("PUT", "/users/" + managedId, JSON.writeValueAsString(Map.of(
+                "name", "Managed Updated", "email", managedEmail, "roles", List.of("USER"))), adminJwt), 200);
+        check("Managed Updated".equals(updated.path("name").asText()));
+        check(sendMethod("PUT", "/users/" + admin.id(), JSON.writeValueAsString(Map.of(
+                "name", "ADMIN", "email", admin.email(), "roles", List.of("USER"))), adminJwt).statusCode() == 409);
+        check(sendMethod("PUT", "/users/" + admin.id() + "/status",
+                JSON.writeValueAsString(Map.of("enabled", false)), adminJwt).statusCode() == 409);
+
+        // Log managed user in, then disable -> revokes session & blocks login.
+        resetDisposableLimiter(db, prefix);
+        Account managedAccount = new Account("USER", "Managed Updated", managedId, managedEmail, initialPwd);
+        String managedJwt = authenticate(managedAccount, signer);
+        var disabled = json(sendMethod("PUT", "/users/" + managedId + "/status",
+                JSON.writeValueAsString(Map.of("enabled", false)), adminJwt), 200);
+        check(!disabled.path("enabled").asBoolean());
+        sessionRevoked(request("/auth/session", null, managedJwt));
+        resetDisposableLimiter(db, prefix);
+        login(managedEmail, initialPwd, 401);
+
+        // Re-enable, promote to ADMIN, log in, then demote back to USER -> immediately revokes session (C1).
+        check(json(sendMethod("PUT", "/users/" + managedId + "/status",
+                JSON.writeValueAsString(Map.of("enabled", true)), adminJwt), 200).path("enabled").asBoolean());
+        check(sendMethod("PUT", "/users/" + managedId, JSON.writeValueAsString(Map.of(
+                "name", "Managed Updated", "email", managedEmail, "roles", List.of("ADMIN"))), adminJwt).statusCode() == 200);
+        resetDisposableLimiter(db, prefix);
+        String promotedJwt = authenticate(new Account("ADMIN", "Managed Updated", managedId, managedEmail, initialPwd), signer);
+        check(sendMethod("PUT", "/users/" + managedId, JSON.writeValueAsString(Map.of(
+                "name", "Managed Updated", "email", managedEmail, "roles", List.of("USER"))), adminJwt).statusCode() == 200);
+        sessionRevoked(request("/auth/session", null, promotedJwt));
+
+        // Log in, reset password -> revokes session & accepts only new password.
+        resetDisposableLimiter(db, prefix);
+        String managedJwt2 = authenticate(managedAccount, signer);
+        check(sendMethod("PUT", "/users/" + managedId + "/password",
+                JSON.writeValueAsString(Map.of("password", resetPwd)), adminJwt).statusCode() == 204);
+        sessionRevoked(request("/auth/session", null, managedJwt2));
+        resetDisposableLimiter(db, prefix);
+        login(managedEmail, initialPwd, 401);
+        String managedJwt3 = authenticate(new Account("USER", "Managed Updated", managedId, managedEmail, resetPwd), signer);
+        String managedSid = json(request("/auth/session", null, managedJwt3), 200).required("sessionId").textValue();
+
+        // Admin third-party sessions management.
+        var sessionsResp = sendMethod("GET", "/admin/users/" + managedId + "/sessions", null, adminJwt);
+        checkPrivateNoStore(sessionsResp);
+        check(json(sessionsResp, 200).path("sessions").size() == 1);
+        check(sendMethod("DELETE", "/admin/users/" + user.id() + "/sessions/" + managedSid, null, adminJwt).statusCode() == 404);
+        check(sendMethod("DELETE", "/admin/users/" + managedId + "/sessions/" + managedSid, null, adminJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/admin/users/" + managedId + "/sessions/" + managedSid, null, adminJwt).statusCode() == 204);
+        sessionRevoked(request("/auth/session", null, managedJwt3));
+        check(sendMethod("DELETE", "/admin/users/" + UUID.randomUUID() + "/sessions", null, adminJwt).statusCode() == 404);
+        check(sendMethod("DELETE", "/admin/users/" + managedId + "/sessions", null, adminJwt).statusCode() == 204);
+
+        // System overview: safe non-secret operational metrics only.
+        var overviewResp = sendMethod("GET", "/admin/system/overview", null, adminJwt);
+        checkPrivateNoStore(overviewResp);
+        var overview = json(overviewResp, 200);
+        var webPolicy = overview.path("webSessionPolicy");
+        check("en".equals(overview.path("defaultLocale").asText())
+                && overview.path("webAuthEnabled").asBoolean()
+                && !overview.path("s3AvatarEnabled").asBoolean()
+                && webPolicy.path("accessTokenTtlSeconds").longValue() == 300L
+                && webPolicy.path("idleTimeoutSeconds").longValue() == 1800L
+                && webPolicy.path("absoluteTimeoutSeconds").longValue() == 28800L
+                && webPolicy.path("maxActiveSessions").intValue() == 3
+                && overview.path("totalUsers").longValue() == 4L
+                && overview.path("activeUsers").longValue() == 4L
+                && overview.path("activeAdminCount").longValue() == 1L
+                && overview.path("i18nKeys").longValue() > 0L
+                && overview.path("activeSessions").path("total").longValue() >= 2L
+                && !overview.has("supportedIcons")
+                && !overviewResp.body().contains("mongodb")
+                && !overviewResp.body().contains("hmac")
+                && !overviewResp.body().contains("secret"));
+
+        // Clean up temporary managed user and sessions before global rate-limit burst.
+        db.getCollection("auth_sessions").deleteMany(new Document("userId", managedId));
+        db.getCollection("user_credentials").deleteOne(new Document("_id", managedId));
+        db.getCollection("users").deleteOne(new Document("_id", managedId));
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, userJwt).statusCode() == 204);
+        check(sendMethod("DELETE", "/auth/sessions?includeCurrent=true", null, adminJwt).statusCode() == 204);
+        System.out.println(prefix + "_HTTP_ADMIN_WEB_API=PASS");
     }
 
     HttpResponse<String> webRequest(String path, String body, String cookieValue, String bearer, String origin, String channel, String secFetchSite, String acceptLanguage) throws Exception {
@@ -939,7 +1128,7 @@ class AqkHttpE2e {
     String verifyLogin(Account account, KeyPair signer, JsonNode body) throws Exception {
         check(body.size() == 7 && "Bearer".equals(body.path("tokenType").textValue())
                 && body.path("expiresIn").intValue() == 900);
-        check(body.path("user").equals(JSON.valueToTree(Map.of("id", account.id(), "name", account.role(),
+        check(body.path("user").equals(JSON.valueToTree(Map.of("id", account.id(), "name", account.name(),
                 "email", account.email(), "roles", List.of(account.role())))));
         checkRefreshMaterial(body);
         String jwt = body.required("accessToken").textValue();
@@ -963,6 +1152,19 @@ class AqkHttpE2e {
                 && issued <= now && now - issued <= 30 && claims.path("exp").longValue() == issued + 900);
         issuedTokens.add(jwt);
         return jwt;
+    }
+
+    static void verifySeededUserResponse(JsonNode found, Account target) {
+        check(found.size() == 8
+                && target.id().equals(found.path("id").asText())
+                && target.name().equals(found.path("name").asText())
+                && target.email().equals(found.path("email").asText())
+                && found.path("roles").equals(JSON.valueToTree(List.of(target.role())))
+                && found.path("enabled").asBoolean()
+                && found.path("hasCredentials").asBoolean()
+                && found.path("createdAt").isNull()
+                && !found.path("lastLoginAt").isNull());
+        Instant.parse(found.path("lastLoginAt").textValue());
     }
 
     String exercise(String prefix, int marginSeconds) throws Exception {
@@ -990,7 +1192,7 @@ class AqkHttpE2e {
         check(forbidden.statusCode() == 403 && forbidden.body().isBlank());
         phase = "admin-200";
         var found = json(request(path, null, adminToken), 200);
-        check(found.equals(JSON.valueToTree(Map.of("id", user.id(), "name", user.role(), "email", user.email()))));
+        verifySeededUserResponse(found, user);
         return adminToken;
     }
 
@@ -999,6 +1201,7 @@ class AqkHttpE2e {
         for (String jwt : issuedTokens) check(!log.contains(jwt));
         for (String refresh : issuedRefreshTokens) check(!log.contains(refresh));
         for (String password : temporaryPasswords) check(!log.contains(password));
+        for (String email : temporaryEmails) check(!log.contains(email));
         for (String forbidden : List.of(admin.password(), user.password(), sessionAccount.password(), wrong,
                 admin.email(), user.email(), sessionAccount.email(),
                 hmac, "PRIVATE KEY", "Bearer ", "accessToken", "refreshToken", "passwordHash", "mongodb://",
@@ -1007,6 +1210,7 @@ class AqkHttpE2e {
                 "Session processing failed", "Web session processing failed",
                 "Password change failed",
                 "Active session check failed", "Avatar rate-limit check failed",
+                "User operation failed", "Admin session operation failed", "System overview collection failed",
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).substring(40, 84))) {
             check(!log.contains(forbidden));
         }
@@ -1043,6 +1247,7 @@ class AqkHttpE2e {
                 sessionLifecycle("AQK8", keys, db);
                 webAuthLifecycle("AQK8", keys, db);
                 appModulesLifecycle("AQK8", keys, db);
+                adminWebApiLifecycle("AQK8", keys, db);
                 globalHttpRateLimit("AQK8");
                 check(api.isAlive());
             } finally {

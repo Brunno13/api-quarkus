@@ -29,6 +29,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
         "V005__feature_modules",
         "V006__i18n_messages",
         "V007__auth_sessions_channel",
+        "V008__users_admin_indexes",
     ]) {
         requireCheck(migrations.countDocuments({ _id: id }) === 1, "Missing migration record");
     }
@@ -69,6 +70,7 @@ if (process.env.AQK_VERIFY_SCHEMA === "before") {
         ["V005", "feature_summaries", "ix_feature_summaries_feature", { featureId: 1 }, false],
         ["V006", "i18n_messages", "ix_i18n_messages_system", { system: 1 }, false],
         ["V007", "auth_sessions", "ix_auth_sessions_user_channel_status_last_used", { userId: 1, channel: 1, status: 1, lastUsedAt: -1 }, false],
+        ["V008", "users", "ix_users_enabled_roles", { enabled: 1, roles: 1 }, false],
     ];
     const collectionNames = database.getCollectionNames();
     for (const [version, colName, idxName, expectedKey, expectedUnique] of catalogSpecs) {
